@@ -704,6 +704,10 @@ func runtimeErrorIsPermanent(err error) bool {
 }
 
 func runtimeAttachErrorIsRetryable(err error) bool {
+	var closeErr *websocket.CloseError
+	if errors.As(err, &closeErr) && closeErr.Code == RuntimeWSCloseSessionConflict {
+		return true
+	}
 	return runtimeErrorCode(err) == "RUNTIME_SESSION_CONFLICT"
 }
 

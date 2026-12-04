@@ -159,15 +159,8 @@ func (node *RuntimeWorker) transportSupervisorLoop(ctx context.Context) {
 				}
 				continue
 			}
-			policyInterval, probeTimeout := node.runtimeProbePolicy()
+			_, probeTimeout := node.runtimeProbePolicy()
 			delay := node.webSocketProbeDelay(probeAttempt)
-			if policyInterval <= 0 {
-				if node.jitter != nil {
-					delay = node.jitter(delay)
-				} else {
-					delay = jitterDuration(delay)
-				}
-			}
 			if !node.waitForWebSocketProbe(ctx, delay, policyRevision) {
 				if ctx.Err() != nil {
 					return

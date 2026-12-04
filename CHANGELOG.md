@@ -12,7 +12,8 @@
   through the existing rate-limited retry log, without error message text.
 - Consecutive WebSocket probe failures now double the delay up to 5 minutes,
   starting from the policy's `websocket_probe_interval_ms` (kept as is when it
-  is already longer) or, when the policy has none, from the retry minimum. A
+  is already longer) or, when the policy has none, from the retry minimum with
+  jitter that never exceeds the 5-minute cap. A
   successful switch resets it. Previously the delay stayed at the interval (or
   at the retry maximum), so an unreachable WebSocket cost one full TCP and TLS
   handshake that often indefinitely. The wait ends early when another path has
@@ -31,9 +32,9 @@
   `ready` before resuming durable state, so an Attempt continued by that resume
   sees the new Runtime attachment. Resume stops retrying once its WebSocket has
   closed, and a connection that closed before activation is not published.
-- `FORBIDDEN` replies carrying `RUNTIME_TRANSPORT_FORBIDDEN` or
-  `RUNTIME_POLICY_CHANGED` over WebSocket, and policy-violation close frames
-  with either text, now trigger policy rediscovery like the HTTP 403 form.
+- A `4409` session-conflict WebSocket close is retried like the
+  `RUNTIME_SESSION_CONFLICT` reply, so a long-poll to WebSocket switch that
+  meets it restores long-poll instead of stopping the Worker.
 
 ## Crash-safe Agent registration — Unreleased
 

@@ -307,7 +307,8 @@ func (node *RuntimeWorker) runtimeProbePolicy() (time.Duration, time.Duration) {
 
 func (node *RuntimeWorker) webSocketProbeDelay(failures int) time.Duration {
 	interval, _ := node.runtimeProbePolicy()
-	if interval <= 0 {
+	jittered := interval <= 0
+	if jittered {
 		interval, _ = node.runtimeRetryPolicy()
 	}
 	ceiling := runtimeWebSocketProbeBackoffMaximum
@@ -317,6 +318,13 @@ func (node *RuntimeWorker) webSocketProbeDelay(failures int) time.Duration {
 	delay := interval
 	for attempt := 0; attempt < failures && delay < ceiling; attempt++ {
 		delay *= 2
+	}
+	if jittered {
+		if node.jitter != nil {
+			delay = node.jitter(delay)
+		} else {
+			delay = jitterDuration(delay)
+		}
 	}
 	return min(delay, ceiling)
 }

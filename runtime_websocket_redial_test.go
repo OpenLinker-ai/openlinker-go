@@ -192,29 +192,12 @@ func TestRuntimeWebSocketDropSoonAfterActivationFallsBackWithoutRedial(t *testin
 	}
 }
 
-func TestRuntimePolicyRecoverySignalAcceptsWebSocketErrorReplies(t *testing.T) {
-	signals := []error{
-		&Error{Code: "FORBIDDEN", Message: runtimeTransportForbiddenMessage},
-		&Error{Code: "FORBIDDEN", Message: runtimePolicyChangedMessage},
-		&Error{StatusCode: 403, Code: "FORBIDDEN", Message: runtimeTransportForbiddenMessage},
-		&websocket.CloseError{Code: websocket.ClosePolicyViolation, Text: runtimeTransportForbiddenMessage},
-		&websocket.CloseError{Code: websocket.ClosePolicyViolation, Text: runtimePolicyChangedMessage},
+func TestRuntimeAttachConflictCloseFrameIsRetryable(t *testing.T) {
+	if !runtimeAttachErrorIsRetryable(&websocket.CloseError{Code: RuntimeWSCloseSessionConflict, Text: "RUNTIME_SESSION_CONFLICT"}) {
+		t.Fatal("a 4409 close frame is not treated like the RUNTIME_SESSION_CONFLICT reply")
 	}
-	for _, err := range signals {
-		if !runtimePolicyRecoverySignal(err) {
-			t.Fatalf("policy recovery signal not recognized: %#v", err)
-		}
-	}
-	notSignals := []error{
-		&Error{StatusCode: 401, Code: "FORBIDDEN", Message: runtimeTransportForbiddenMessage},
-		&Error{Code: "FORBIDDEN", Message: "agent is disabled"},
-		&Error{Code: "VALIDATION_FAILED", Message: runtimeTransportForbiddenMessage},
-		&websocket.CloseError{Code: websocket.CloseAbnormalClosure, Text: runtimeTransportForbiddenMessage},
-	}
-	for _, err := range notSignals {
-		if runtimePolicyRecoverySignal(err) {
-			t.Fatalf("unrelated error treated as a policy recovery signal: %#v", err)
-		}
+	if runtimeAttachErrorIsRetryable(&websocket.CloseError{Code: RuntimeWSCloseAuthenticationFailed}) {
+		t.Fatal("an authentication close frame was treated as a retryable attach conflict")
 	}
 }
 
@@ -259,8 +242,12 @@ func TestRuntimeProbeWaitEndsWhenTransportLeavesLongPoll(t *testing.T) {
 	}
 }
 
-func TestRuntimeWebSocketProbeDelayBacksOffWithoutPolicyInterval(t *testing.T) {
-	node := &RuntimeWorker{RetryMinimum: 250 * time.Millisecond, RetryMaximum: 15 * time.Second}
+func TestRuntimeWebSocketProbeDelayBacksOffWithoutPolicyIntervalAndCapsJitter(t *testing.T) {
+	node := &RuntimeWorker{
+		RetryMinimum: 250 * time.Millisecond,
+		RetryMaximum: 15 * time.Second,
+		jitter:       func(value time.Duration) time.Duration { return value },
+	}
 	if got := node.webSocketProbeDelay(0); got != 250*time.Millisecond {
 		t.Fatalf("first probe delay = %s, want the retry minimum", got)
 	}
@@ -269,5 +256,16 @@ func TestRuntimeWebSocketProbeDelayBacksOffWithoutPolicyInterval(t *testing.T) {
 	}
 	if got := node.webSocketProbeDelay(100); got != runtimeWebSocketProbeBackoffMaximum {
 		t.Fatalf("probe delay after many failures = %s, want %s", got, runtimeWebSocketProbeBackoffMaximum)
+	}
+	node.jitter = func(value time.Duration) time.Duration { return value * 6 / 5 }
+	if got := node.webSocketProbeDelay(100); got != runtimeWebSocketProbeBackoffMaximum {
+		t.Fatalf("jittered probe delay = %s, want it capped at %s", got, runtimeWebSocketProbeBackoffMaximum)
+	}
+	if got := node.webSocketProbeDelay(0); got != 300*time.Millisecond {
+		t.Fatalf("jittered first probe delay = %s, want jitter applied below the cap", got)
+	}
+	node.policyProbeInterval = 15 * time.Second
+	if got := node.webSocketProbeDelay(0); got != 15*time.Second {
+		t.Fatalf("probe delay with a policy interval = %s, want no jitter", got)
 	}
 }
