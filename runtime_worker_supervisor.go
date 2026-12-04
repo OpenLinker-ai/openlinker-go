@@ -530,6 +530,13 @@ func (node *RuntimeWorker) waitForWebSocketProbe(ctx context.Context, delay time
 	}
 }
 
+func (node *RuntimeWorker) webSocketResumeBudget() time.Duration {
+	if node.webSocketResumeRetryBudget > 0 {
+		return node.webSocketResumeRetryBudget
+	}
+	return runtimeWebSocketResumeRetryBudget
+}
+
 func (node *RuntimeWorker) webSocketRedialUptime() time.Duration {
 	if node.webSocketRedialMinimumUptime > 0 {
 		return node.webSocketRedialMinimumUptime

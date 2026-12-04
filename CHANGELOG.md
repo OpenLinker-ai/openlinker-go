@@ -13,7 +13,7 @@
 - Consecutive WebSocket probe failures now double the delay up to 5 minutes,
   starting from the policy's `websocket_probe_interval_ms` (kept as is when it
   is already longer) or, when the policy has none, from the retry minimum with
-  jitter that never exceeds the 5-minute cap. A
+  jitter, never above the 5-minute cap. A
   successful switch resets it. Previously the delay stayed at the interval (or
   at the retry maximum), so an unreachable WebSocket cost one full TCP and TLS
   handshake that often indefinitely. The wait ends early when another path has
@@ -30,8 +30,10 @@
   policy change falls back to long-poll instead of stopping the Worker.
 - A WebSocket redial or long-poll to WebSocket switch now publishes the new
   `ready` before resuming durable state, so an Attempt continued by that resume
-  sees the new Runtime attachment. Resume stops retrying once its WebSocket has
-  closed, and a connection that closed before activation is not published.
+  sees the new Runtime attachment. Resume over a reconnected WebSocket stops
+  retrying once that WebSocket has closed or after 30 seconds of retryable
+  failures, so the Worker falls back to long-poll instead of waiting on it, and
+  a connection that closed before activation is not published.
 - A `4409` session-conflict WebSocket close is retried like the
   `RUNTIME_SESSION_CONFLICT` reply, so a long-poll to WebSocket switch that
   meets it restores long-poll instead of stopping the Worker.

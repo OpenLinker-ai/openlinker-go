@@ -374,6 +374,8 @@ func (node *RuntimeWorker) resumeDurableStateWithClient(parent context.Context, 
 	}
 
 	var response *RuntimeResumeResponse
+	_, overWebSocket := client.(RuntimeDuplexClient)
+	retryUntil := time.Now().Add(node.webSocketResumeBudget())
 	for attempt := 0; ; attempt++ {
 		callCtx, cancel := context.WithTimeout(parent, 20*time.Second)
 		response, err = client.ResumeRuntimeRuns(callCtx, request)
@@ -386,6 +388,9 @@ func (node *RuntimeWorker) resumeDurableStateWithClient(parent context.Context, 
 		}
 		if closedErr := runtimeDuplexClosedError(client); closedErr != nil {
 			return errors.Join(err, closedErr)
+		}
+		if reconnect && overWebSocket && !time.Now().Before(retryUntil) {
+			return err
 		}
 		node.logRuntimeRetry("resume", err)
 		if err := node.waitRetry(parent, attempt); err != nil {

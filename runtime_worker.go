@@ -25,6 +25,7 @@ const (
 	runtimeWebSocketProbeBackoffMaximum         = 5 * time.Minute
 	runtimeWebSocketProbeWaitCheck              = time.Second
 	runtimeWebSocketRedialMinimumUptime         = 30 * time.Second
+	runtimeWebSocketResumeRetryBudget           = 30 * time.Second
 )
 
 // RuntimeWorker runs one reliable Runtime session. A worker is single-use;
@@ -79,6 +80,7 @@ type RuntimeWorker struct {
 	webSocketProbeInterval       time.Duration
 	webSocketProbeTimeout        time.Duration
 	webSocketRedialMinimumUptime time.Duration
+	webSocketResumeRetryBudget   time.Duration
 	policyHeartbeat              time.Duration
 	policyRetryMinimum           time.Duration
 	policyRetryMaximum           time.Duration

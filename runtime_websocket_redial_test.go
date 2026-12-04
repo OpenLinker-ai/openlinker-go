@@ -115,6 +115,25 @@ func TestRuntimeWebSocketRedialFallsBackWhenConnectionClosesDuringResume(t *test
 	}
 }
 
+func TestRuntimeWebSocketRedialFallsBackWhenResumeKeepsFailing(t *testing.T) {
+	harness := newRedialTestHarness(t)
+	harness.node.webSocketResumeRetryBudget = 50 * time.Millisecond
+	var resumeCalls atomic.Int32
+	harness.second.resumeFn = func(context.Context, RuntimeResumePayload) (*RuntimeResumeResponse, error) {
+		resumeCalls.Add(1)
+		return nil, &Error{StatusCode: 503, Code: "SERVICE_UNAVAILABLE", Message: "resume is unavailable"}
+	}
+	harness.addPendingAssignment(t)
+	harness.start(t)
+	harness.firstWS.disconnect(errors.New("edge reset"))
+	waitForRuntimeTransport(t, harness.node, RuntimeTransportPullActive)
+	requireWorkerStillRunning(t, harness.runDone)
+	stopRuntimeWorkerTest(t, harness.node, harness.runDone)
+	if resumeCalls.Load() < 2 {
+		t.Fatalf("resume calls = %d, want retries before the fallback", resumeCalls.Load())
+	}
+}
+
 func TestRuntimeWebSocketRedialPublishesReadyBeforeResume(t *testing.T) {
 	harness := newRedialTestHarness(t)
 	var observed atomic.Value
@@ -267,5 +286,13 @@ func TestRuntimeWebSocketProbeDelayBacksOffWithoutPolicyIntervalAndCapsJitter(t 
 	node.policyProbeInterval = 15 * time.Second
 	if got := node.webSocketProbeDelay(0); got != 15*time.Second {
 		t.Fatalf("probe delay with a policy interval = %s, want no jitter", got)
+	}
+	slow := &RuntimeWorker{
+		RetryMinimum: 10 * time.Minute,
+		RetryMaximum: 10 * time.Minute,
+		jitter:       func(value time.Duration) time.Duration { return value },
+	}
+	if got := slow.webSocketProbeDelay(0); got != runtimeWebSocketProbeBackoffMaximum {
+		t.Fatalf("probe delay from a 10 minute retry minimum = %s, want the %s cap", got, runtimeWebSocketProbeBackoffMaximum)
 	}
 }
