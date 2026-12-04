@@ -393,8 +393,8 @@ func (node *RuntimeWorker) resumeDurableStateWithin(parent context.Context, clie
 		if runtimeErrorIsPermanent(err) {
 			return scrubRuntimeError(err)
 		}
-		if closedErr := runtimeDuplexClosedError(client); closedErr != nil {
-			return errors.Join(err, closedErr)
+		if runtimeDuplexClosedError(client) != nil {
+			return runtimeResumeBudgetError(client, err)
 		}
 		if parent.Err() != nil {
 			return parent.Err()

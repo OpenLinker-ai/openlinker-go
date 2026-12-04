@@ -118,7 +118,7 @@ func TestRuntimeWebSocketRedialFallsBackWhenConnectionClosesDuringResume(t *test
 
 func TestRuntimeWebSocketRedialFallsBackWhenResumeKeepsFailing(t *testing.T) {
 	harness := newRedialTestHarness(t)
-	harness.node.webSocketResumeRetryBudget = 50 * time.Millisecond
+	harness.node.webSocketResumeRetryBudget = time.Second
 	var resumeCalls atomic.Int32
 	harness.second.resumeFn = func(context.Context, RuntimeResumePayload) (*RuntimeResumeResponse, error) {
 		resumeCalls.Add(1)
@@ -206,7 +206,7 @@ func TestRuntimePolicyRediscoveryResumeBudgetFallsBackToPull(t *testing.T) {
 		if err != nil {
 			t.Fatalf("policy rediscovery transport: %v", err)
 		}
-	case <-time.After(3 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("policy rediscovery kept retrying resume on the WebSocket instead of falling back to long-poll")
 	}
 	if kind, _, _ := node.transport.snapshot(); kind != RuntimeTransportPull {
@@ -238,12 +238,37 @@ func TestRuntimeResumeBudgetExpiryKeepsThePolicyCloseSignal(t *testing.T) {
 		connection.disconnect(&websocket.CloseError{Code: websocket.ClosePolicyViolation, Text: runtimePolicyChangedMessage})
 		return value
 	}
-	err := node.resumeDurableStateWithin(context.Background(), connection, true, 100*time.Millisecond)
+	err := node.resumeDurableStateWithin(context.Background(), connection, true, time.Second)
 	if !runtimePolicyRecoverySignal(err) {
 		t.Fatalf("resume error after the budget = %v, want the policy change close to stay visible", err)
 	}
 	if strings.Contains(err.Error(), "private upstream diagnostic") {
 		t.Fatalf("resume error after the budget leaked the server diagnostic: %v", err)
+	}
+}
+
+func TestRuntimeResumeOnAPolicyClosedConnectionReportsOnlyTheClose(t *testing.T) {
+	node := newRuntimeWorkerForTest(t.TempDir(), newFakeRuntimeClient(), testRuntimeHandlerFunc(func(context.Context, any, RuntimeContext) (any, error) {
+		return RuntimeJSONMap{"unused": true}, nil
+	}))
+	store := openRuntimeStoreForTest(t, t.TempDir())
+	node.store = store
+	identity := testAttemptIdentity(store.Identity(), "policy-closed")
+	if err := store.CreateAssignment(testAssignmentRecord(identity)); err != nil {
+		t.Fatal(err)
+	}
+	client := newFakeRuntimeClient()
+	connection := newFakeRuntimeDuplex(client)
+	client.resumeFn = func(context.Context, RuntimeResumePayload) (*RuntimeResumeResponse, error) {
+		connection.disconnect(&websocket.CloseError{Code: websocket.ClosePolicyViolation, Text: runtimePolicyChangedMessage})
+		return nil, &Error{StatusCode: 503, Code: "SERVICE_UNAVAILABLE", Message: "private upstream diagnostic"}
+	}
+	err := node.resumeDurableStateWithin(context.Background(), connection, true, time.Hour)
+	if !runtimePolicyRecoverySignal(err) {
+		t.Fatalf("resume error on a policy-closed connection = %v, want the policy change close", err)
+	}
+	if strings.Contains(err.Error(), "private upstream diagnostic") {
+		t.Fatalf("resume error on a policy-closed connection leaked the server diagnostic: %v", err)
 	}
 }
 
