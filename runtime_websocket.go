@@ -215,7 +215,7 @@ func (r *Runtime) dialRuntimeWebSocket(ctx context.Context) (*websocket.Conn, *h
 	dialer := websocket.Dialer{
 		Proxy:             httpTransport.Proxy,
 		NetDialContext:    httpTransport.DialContext,
-		TLSClientConfig:   cloneTLSConfig(httpTransport),
+		TLSClientConfig:   runtimeWebSocketTLSConfig(httpTransport),
 		HandshakeTimeout:  runtimeWSHandshakeWait,
 		EnableCompression: false,
 	}
@@ -248,11 +248,13 @@ func (r *Runtime) dialRuntimeWebSocket(ctx context.Context) (*websocket.Conn, *h
 	return dialer.DialContext(ctx, target.String(), headers)
 }
 
-func cloneTLSConfig(transport *http.Transport) *tls.Config {
-	if transport == nil || transport.TLSClientConfig == nil {
-		return nil
+func runtimeWebSocketTLSConfig(transport *http.Transport) *tls.Config {
+	config := &tls.Config{}
+	if transport != nil && transport.TLSClientConfig != nil {
+		config = transport.TLSClientConfig.Clone()
 	}
-	return transport.TLSClientConfig.Clone()
+	config.NextProtos = []string{"http/1.1"}
+	return config
 }
 
 func runtimeWSDialError(response *http.Response, cause error) error {

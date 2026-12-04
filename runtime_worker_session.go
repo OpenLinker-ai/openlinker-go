@@ -339,6 +339,10 @@ func (node *RuntimeWorker) resumeDurableState(parent context.Context) error {
 }
 
 func (node *RuntimeWorker) resumeDurableStateWithClient(parent context.Context, client RuntimeClient, reconnect bool) error {
+	return node.resumeDurableStateWithin(parent, client, reconnect, 0)
+}
+
+func (node *RuntimeWorker) resumeDurableStateWithin(parent context.Context, client RuntimeClient, reconnect bool, retryBudget time.Duration) error {
 	records, err := node.store.Assignments()
 	if err != nil || len(records) == 0 {
 		return err
@@ -374,8 +378,13 @@ func (node *RuntimeWorker) resumeDurableStateWithClient(parent context.Context, 
 	}
 
 	var response *RuntimeResumeResponse
+	retryParent, cancelRetries := parent, context.CancelFunc(func() {})
+	if retryBudget > 0 {
+		retryParent, cancelRetries = context.WithTimeout(parent, retryBudget)
+	}
+	defer cancelRetries()
 	for attempt := 0; ; attempt++ {
-		callCtx, cancel := context.WithTimeout(parent, 20*time.Second)
+		callCtx, cancel := context.WithTimeout(retryParent, 20*time.Second)
 		response, err = client.ResumeRuntimeRuns(callCtx, request)
 		cancel()
 		if err == nil {
@@ -384,9 +393,21 @@ func (node *RuntimeWorker) resumeDurableStateWithClient(parent context.Context, 
 		if runtimeErrorIsPermanent(err) {
 			return scrubRuntimeError(err)
 		}
+		if runtimeDuplexClosedError(client) != nil {
+			return runtimeResumeBudgetError(client, err)
+		}
+		if parent.Err() != nil {
+			return parent.Err()
+		}
+		if retryParent.Err() != nil {
+			return runtimeResumeBudgetError(client, err)
+		}
 		node.logRuntimeRetry("resume", err)
-		if err := node.waitRetry(parent, attempt); err != nil {
-			return err
+		if waitErr := node.waitRetry(retryParent, attempt); waitErr != nil {
+			if parent.Err() != nil {
+				return parent.Err()
+			}
+			return runtimeResumeBudgetError(client, err)
 		}
 	}
 	if response == nil || len(response.Decisions) != len(records) {
@@ -701,6 +722,10 @@ func runtimeErrorIsPermanent(err error) bool {
 }
 
 func runtimeAttachErrorIsRetryable(err error) bool {
+	var closeErr *websocket.CloseError
+	if errors.As(err, &closeErr) && closeErr.Code == RuntimeWSCloseSessionConflict {
+		return true
+	}
 	return runtimeErrorCode(err) == "RUNTIME_SESSION_CONFLICT"
 }
 
@@ -725,4 +750,14 @@ func validRuntimeUUID(value string) bool {
 		}
 	}
 	return true
+}
+
+func runtimeResumeBudgetError(client RuntimeClient, err error) error {
+	if closedErr := runtimeDuplexClosedError(client); closedErr != nil {
+		if runtimePolicyRecoverySignal(closedErr) {
+			return closedErr
+		}
+		return errors.Join(err, closedErr)
+	}
+	return err
 }

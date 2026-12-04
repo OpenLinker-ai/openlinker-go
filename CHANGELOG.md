@@ -1,5 +1,46 @@
 # Changelog
 
+## Runtime WebSocket recovery after long-poll fallback — Unreleased
+
+- The Runtime WebSocket dial now offers only `http/1.1` in TLS ALPN and no
+  longer reuses the HTTP Transport's ALPN list. After a long-poll request,
+  net/http adds `h2` to that shared list, so a server that prefers HTTP/2
+  (for example Cloudflare) negotiated HTTP/2 and every WebSocket probe failed.
+  A Worker that fell back to long-poll then never returned to WebSocket. The
+  shared Transport is not modified and long-poll keeps using HTTP/2.
+- Failed WebSocket probes are logged as `runtime WebSocket probe retrying`
+  through the existing rate-limited retry log, without error message text.
+- Consecutive WebSocket probe failures now double the delay up to 5 minutes,
+  starting from the policy's `websocket_probe_interval_ms` (kept as is when it
+  is already longer) or, when the policy has none, from the retry minimum with
+  jitter, never above the 5-minute cap. A
+  successful switch resets it. Previously the delay stayed at the interval (or
+  at the retry maximum), so an unreachable WebSocket cost one full TCP and TLS
+  handshake that often indefinitely. The wait ends early when another path has
+  already moved the Worker off long-poll.
+- In `auto` transport, a dropped WebSocket (for example close 1006 after an
+  edge or network reset) is now redialed once immediately, reporting the
+  same-transport `policy_forced` reason that Core accepts for WebSocket to
+  WebSocket attachments. Long-poll is attached only when that redial fails, so a
+  transient drop no longer moves the Worker onto long-poll. Durable state is
+  resumed on whichever transport is attached; explicit `ws` and `pull` modes
+  are unchanged. A WebSocket that drops within 30 seconds of activation falls
+  back to long-poll without a redial, so a path that accepts and then cuts
+  connections cannot cause a reconnect loop. Any redial failure other than a
+  policy change falls back to long-poll instead of stopping the Worker.
+- A WebSocket redial or long-poll to WebSocket switch now publishes the new
+  `ready` before resuming durable state, so an Attempt continued by that resume
+  sees the new Runtime attachment. Resume stops retrying once its WebSocket has
+  closed. When long-poll is available as a fallback (the `auto` redial, the
+  long-poll to WebSocket switch and `auto` policy rediscovery), resume over the
+  new WebSocket also stops after 30 seconds of retryable failures, counted from
+  the first resume request and including waits, so the Worker falls back instead
+  of waiting on it; a policy-change close seen by then is still reported.
+  Explicit `ws` mode keeps retrying on the same connection. A connection that closed before activation is not published.
+- A `4409` session-conflict WebSocket close is retried like the
+  `RUNTIME_SESSION_CONFLICT` reply, so a long-poll to WebSocket switch that
+  meets it restores long-poll instead of stopping the Worker.
+
 ## Crash-safe Agent registration — Unreleased
 
 - `EnsureAgent` with the default `EnvRegistrationStore` records a pending
