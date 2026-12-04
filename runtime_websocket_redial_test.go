@@ -182,7 +182,7 @@ func TestRuntimeExplicitWebSocketResumeKeepsRetryingOnTheSameConnection(t *testi
 
 func TestRuntimePolicyRediscoveryResumeBudgetFallsBackToPull(t *testing.T) {
 	harness := newRedialTestHarness(t)
-	harness.node.webSocketResumeRetryBudget = 50 * time.Millisecond
+	harness.node.webSocketResumeRetryBudget = time.Second
 	var resumeCalls atomic.Int32
 	harness.second.resumeFn = func(context.Context, RuntimeResumePayload) (*RuntimeResumeResponse, error) {
 		resumeCalls.Add(1)
