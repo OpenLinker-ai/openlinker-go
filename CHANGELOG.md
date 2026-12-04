@@ -30,10 +30,12 @@
   policy change falls back to long-poll instead of stopping the Worker.
 - A WebSocket redial or long-poll to WebSocket switch now publishes the new
   `ready` before resuming durable state, so an Attempt continued by that resume
-  sees the new Runtime attachment. Resume over a reconnected WebSocket stops
-  retrying once that WebSocket has closed or after 30 seconds of retryable
-  failures, so the Worker falls back to long-poll instead of waiting on it, and
-  a connection that closed before activation is not published.
+  sees the new Runtime attachment. Resume stops retrying once its WebSocket has
+  closed. When long-poll is available as a fallback (the `auto` redial and the
+  long-poll to WebSocket switch), resume over the new WebSocket also stops after
+  30 seconds of retryable failures, waits included, so the Worker falls back
+  instead of waiting on it; explicit `ws` mode keeps retrying on the same
+  connection. A connection that closed before activation is not published.
 - A `4409` session-conflict WebSocket close is retried like the
   `RUNTIME_SESSION_CONFLICT` reply, so a long-poll to WebSocket switch that
   meets it restores long-poll instead of stopping the Worker.

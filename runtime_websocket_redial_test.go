@@ -134,6 +134,48 @@ func TestRuntimeWebSocketRedialFallsBackWhenResumeKeepsFailing(t *testing.T) {
 	}
 }
 
+func TestRuntimeWebSocketRedialResumeBudgetCoversRetryWaits(t *testing.T) {
+	harness := newRedialTestHarness(t)
+	harness.node.webSocketResumeRetryBudget = 50 * time.Millisecond
+	harness.node.RetryMinimum = time.Hour
+	harness.node.RetryMaximum = time.Hour
+	harness.second.resumeFn = func(context.Context, RuntimeResumePayload) (*RuntimeResumeResponse, error) {
+		return nil, &Error{StatusCode: 503, Code: "SERVICE_UNAVAILABLE", Message: "resume is unavailable"}
+	}
+	harness.addPendingAssignment(t)
+	harness.start(t)
+	harness.firstWS.disconnect(errors.New("edge reset"))
+	waitForRuntimeTransport(t, harness.node, RuntimeTransportPullActive)
+	stopRuntimeWorkerTest(t, harness.node, harness.runDone)
+}
+
+func TestRuntimeExplicitWebSocketResumeKeepsRetryingOnTheSameConnection(t *testing.T) {
+	harness := newRedialTestHarness(t)
+	harness.node.Transport = RuntimeTransportWebSocket
+	harness.node.webSocketResumeRetryBudget = time.Millisecond
+	var resumeCalls atomic.Int32
+	harness.second.resumeFn = func(_ context.Context, request RuntimeResumePayload) (*RuntimeResumeResponse, error) {
+		if resumeCalls.Add(1) < 4 {
+			return nil, &Error{StatusCode: 503, Code: "SERVICE_UNAVAILABLE", Message: "resume is unavailable"}
+		}
+		return uploadSpoolDecisions(request), nil
+	}
+	var dials atomic.Int32
+	harness.dialer.onDial = func(context.Context) { dials.Add(1) }
+	harness.addPendingAssignment(t)
+	harness.start(t)
+	harness.firstWS.disconnect(errors.New("edge reset"))
+	deadline := time.Now().Add(3 * time.Second)
+	for resumeCalls.Load() < 4 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	waitForRuntimeTransport(t, harness.node, RuntimeTransportWebSocketActive)
+	stopRuntimeWorkerTest(t, harness.node, harness.runDone)
+	if got := dials.Load(); got != 2 {
+		t.Fatalf("WebSocket dials = %d, want the explicit ws reconnect to keep resuming on one connection", got)
+	}
+}
+
 func TestRuntimeWebSocketRedialPublishesReadyBeforeResume(t *testing.T) {
 	harness := newRedialTestHarness(t)
 	var observed atomic.Value

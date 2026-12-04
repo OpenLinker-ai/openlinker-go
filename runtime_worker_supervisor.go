@@ -63,7 +63,7 @@ func (node *RuntimeWorker) startRuntimeTransportLocked(parent context.Context, r
 		var ready *RuntimeReadyPayload
 		var err error
 		if reconnect {
-			connection, ready, err = node.dialAndResumeWebSocket(parent, reason)
+			connection, ready, err = node.dialAndResumeWebSocket(parent, reason, false)
 		} else {
 			connection, ready, err = node.dialWebSocketOnce(parent, reason)
 		}
@@ -299,7 +299,7 @@ func (node *RuntimeWorker) reconnectWebSocketOrSwitchToPull(ctx context.Context,
 	defer node.transportTransitionMu.Unlock()
 	epoch, _, previous := node.transport.beginTransition(RuntimeTransportConnectingWS)
 	node.closeTransport(previous, "websocket_reconnect")
-	connection, ready, err := node.dialAndResumeWebSocket(ctx, node.runtimeFallbackReason(runtimeFallbackSameTransportReconnect))
+	connection, ready, err := node.dialAndResumeWebSocket(ctx, node.runtimeFallbackReason(runtimeFallbackSameTransportReconnect), true)
 	if err == nil {
 		if err = node.publishRuntimeTransport(epoch, RuntimeTransportWebSocket, connection); err != nil {
 			return err
@@ -345,7 +345,7 @@ func (node *RuntimeWorker) switchToWebSocket(ctx context.Context, observedRevisi
 	defer node.transportTransitionMu.Unlock()
 	epoch, _, previous := node.transport.beginTransition(RuntimeTransportSwitchingWS)
 	node.closeTransport(previous, "transport_switch_to_ws")
-	connection, ready, err := node.dialAndResumeWebSocket(ctx, node.runtimeFallbackReason(runtimeFallbackLongPollToWebSocket))
+	connection, ready, err := node.dialAndResumeWebSocket(ctx, node.runtimeFallbackReason(runtimeFallbackLongPollToWebSocket), true)
 	if err == nil {
 		if err = node.publishRuntimeTransport(epoch, RuntimeTransportWebSocket, connection); err != nil {
 			return err
@@ -444,7 +444,7 @@ func (node *RuntimeWorker) activateWebSocketWithRetry(parent context.Context, re
 		var ready *RuntimeReadyPayload
 		var err error
 		if reconnect {
-			connection, ready, err = node.dialAndResumeWebSocket(parent, reason)
+			connection, ready, err = node.dialAndResumeWebSocket(parent, reason, false)
 		} else {
 			connection, ready, err = node.dialWebSocketOnce(parent, reason)
 		}
@@ -544,7 +544,7 @@ func (node *RuntimeWorker) webSocketRedialUptime() time.Duration {
 	return runtimeWebSocketRedialMinimumUptime
 }
 
-func (node *RuntimeWorker) dialAndResumeWebSocket(ctx context.Context, reason runtimeFallbackReason) (RuntimeDuplexClient, *RuntimeReadyPayload, error) {
+func (node *RuntimeWorker) dialAndResumeWebSocket(ctx context.Context, reason runtimeFallbackReason, pullFallback bool) (RuntimeDuplexClient, *RuntimeReadyPayload, error) {
 	connection, ready, err := node.dialWebSocketOnce(ctx, reason)
 	if err != nil {
 		return connection, nil, err
@@ -552,7 +552,11 @@ func (node *RuntimeWorker) dialAndResumeWebSocket(ctx context.Context, reason ru
 	node.stateMu.Lock()
 	node.ready = ready
 	node.stateMu.Unlock()
-	if err = node.resumeDurableStateWithClient(ctx, connection, true); err != nil {
+	retryUntil := time.Time{}
+	if pullFallback {
+		retryUntil = time.Now().Add(node.webSocketResumeBudget())
+	}
+	if err = node.resumeDurableStateWithin(ctx, connection, true, retryUntil); err != nil {
 		return connection, ready, err
 	}
 	if err = runtimeDuplexClosedError(connection); err != nil {

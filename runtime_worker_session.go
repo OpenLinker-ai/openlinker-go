@@ -339,6 +339,10 @@ func (node *RuntimeWorker) resumeDurableState(parent context.Context) error {
 }
 
 func (node *RuntimeWorker) resumeDurableStateWithClient(parent context.Context, client RuntimeClient, reconnect bool) error {
+	return node.resumeDurableStateWithin(parent, client, reconnect, time.Time{})
+}
+
+func (node *RuntimeWorker) resumeDurableStateWithin(parent context.Context, client RuntimeClient, reconnect bool, retryUntil time.Time) error {
 	records, err := node.store.Assignments()
 	if err != nil || len(records) == 0 {
 		return err
@@ -374,10 +378,13 @@ func (node *RuntimeWorker) resumeDurableStateWithClient(parent context.Context, 
 	}
 
 	var response *RuntimeResumeResponse
-	_, overWebSocket := client.(RuntimeDuplexClient)
-	retryUntil := time.Now().Add(node.webSocketResumeBudget())
+	retryParent, cancelRetries := parent, context.CancelFunc(func() {})
+	if !retryUntil.IsZero() {
+		retryParent, cancelRetries = context.WithDeadline(parent, retryUntil)
+	}
+	defer cancelRetries()
 	for attempt := 0; ; attempt++ {
-		callCtx, cancel := context.WithTimeout(parent, 20*time.Second)
+		callCtx, cancel := context.WithTimeout(retryParent, 20*time.Second)
 		response, err = client.ResumeRuntimeRuns(callCtx, request)
 		cancel()
 		if err == nil {
@@ -389,11 +396,17 @@ func (node *RuntimeWorker) resumeDurableStateWithClient(parent context.Context, 
 		if closedErr := runtimeDuplexClosedError(client); closedErr != nil {
 			return errors.Join(err, closedErr)
 		}
-		if reconnect && overWebSocket && !time.Now().Before(retryUntil) {
+		if parent.Err() != nil {
+			return parent.Err()
+		}
+		if retryParent.Err() != nil {
 			return err
 		}
 		node.logRuntimeRetry("resume", err)
-		if err := node.waitRetry(parent, attempt); err != nil {
+		if waitErr := node.waitRetry(retryParent, attempt); waitErr != nil {
+			if parent.Err() != nil {
+				return parent.Err()
+			}
 			return err
 		}
 	}
