@@ -3,6 +3,7 @@ package openlinker
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -182,7 +183,9 @@ func TestRuntimeExplicitWebSocketResumeKeepsRetryingOnTheSameConnection(t *testi
 func TestRuntimePolicyRediscoveryResumeBudgetFallsBackToPull(t *testing.T) {
 	harness := newRedialTestHarness(t)
 	harness.node.webSocketResumeRetryBudget = 50 * time.Millisecond
+	var resumeCalls atomic.Int32
 	harness.second.resumeFn = func(context.Context, RuntimeResumePayload) (*RuntimeResumeResponse, error) {
+		resumeCalls.Add(1)
 		return nil, &Error{StatusCode: 503, Code: "SERVICE_UNAVAILABLE", Message: "resume is unavailable"}
 	}
 	harness.addPendingAssignment(t)
@@ -209,6 +212,9 @@ func TestRuntimePolicyRediscoveryResumeBudgetFallsBackToPull(t *testing.T) {
 	if kind, _, _ := node.transport.snapshot(); kind != RuntimeTransportPull {
 		t.Fatalf("transport after the resume budget = %q, want long-poll", kind)
 	}
+	if got := resumeCalls.Load(); got < 2 {
+		t.Fatalf("resume calls on the rediscovered WebSocket = %d, want retries within the budget", got)
+	}
 }
 
 func TestRuntimeResumeBudgetExpiryKeepsThePolicyCloseSignal(t *testing.T) {
@@ -226,15 +232,18 @@ func TestRuntimeResumeBudgetExpiryKeepsThePolicyCloseSignal(t *testing.T) {
 	client := newFakeRuntimeClient()
 	connection := newFakeRuntimeDuplex(client)
 	client.resumeFn = func(context.Context, RuntimeResumePayload) (*RuntimeResumeResponse, error) {
-		go func() {
-			time.Sleep(10 * time.Millisecond)
-			connection.disconnect(&websocket.CloseError{Code: websocket.ClosePolicyViolation, Text: runtimePolicyChangedMessage})
-		}()
-		return nil, &Error{StatusCode: 503, Code: "SERVICE_UNAVAILABLE", Message: "resume is unavailable"}
+		return nil, &Error{StatusCode: 503, Code: "SERVICE_UNAVAILABLE", Message: "private upstream diagnostic"}
+	}
+	node.jitter = func(value time.Duration) time.Duration {
+		connection.disconnect(&websocket.CloseError{Code: websocket.ClosePolicyViolation, Text: runtimePolicyChangedMessage})
+		return value
 	}
 	err := node.resumeDurableStateWithin(context.Background(), connection, true, 100*time.Millisecond)
 	if !runtimePolicyRecoverySignal(err) {
 		t.Fatalf("resume error after the budget = %v, want the policy change close to stay visible", err)
+	}
+	if strings.Contains(err.Error(), "private upstream diagnostic") {
+		t.Fatalf("resume error after the budget leaked the server diagnostic: %v", err)
 	}
 }
 

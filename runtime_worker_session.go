@@ -754,6 +754,9 @@ func validRuntimeUUID(value string) bool {
 
 func runtimeResumeBudgetError(client RuntimeClient, err error) error {
 	if closedErr := runtimeDuplexClosedError(client); closedErr != nil {
+		if runtimePolicyRecoverySignal(closedErr) {
+			return closedErr
+		}
 		return errors.Join(err, closedErr)
 	}
 	return err
