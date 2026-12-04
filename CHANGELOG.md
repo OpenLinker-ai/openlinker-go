@@ -15,6 +15,12 @@
   keep the interval if it is already longer. A successful switch resets it.
   Previously the interval stayed fixed, so an unreachable WebSocket cost one
   full TCP and TLS handshake every interval indefinitely.
+- In `auto` transport, a dropped WebSocket (for example close 1006 after an
+  edge or network reset) is now redialed once immediately, reporting the
+  `recovery` reason. Long-poll is attached only when that redial fails, so a
+  transient drop no longer moves the Worker onto long-poll. Durable state is
+  resumed on whichever transport is attached; explicit `ws` and `pull` modes
+  are unchanged.
 
 ## Crash-safe Agent registration — Unreleased
 

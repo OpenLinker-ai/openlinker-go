@@ -16,6 +16,7 @@ const (
 	runtimeFallbackWebSocketToLongPoll          runtimeFallbackTransition = "websocket_to_long_poll"
 	runtimeFallbackFailedWSProbeRestoreLongPoll runtimeFallbackTransition = "failed_websocket_probe_restore_long_poll"
 	runtimeFallbackLongPollToWebSocket          runtimeFallbackTransition = "long_poll_to_websocket"
+	runtimeFallbackWebSocketDropReconnect       runtimeFallbackTransition = "websocket_drop_reconnect"
 )
 
 func (node *RuntimeWorker) startInitialRuntimeTransport(parent context.Context) (*RuntimeReadyPayload, error) {
@@ -133,7 +134,7 @@ func (node *RuntimeWorker) transportSupervisorLoop(ctx context.Context) {
 			if RuntimeTransportMode(node.Transport) == RuntimeTransportWebSocket || !node.autoAllowsPullFallback() {
 				err = node.reconnectWebSocket(ctx, policyRevision)
 			} else {
-				err = node.switchToPull(ctx, policyRevision)
+				err = node.reconnectWebSocketOrSwitchToPull(ctx, policyRevision)
 			}
 			if runtimePolicyRecoverySignal(err) {
 				_, err = node.recoverRuntimePolicy(ctx, policyRevision)
@@ -289,6 +290,55 @@ func (node *RuntimeWorker) switchToPull(ctx context.Context, observedRevision ui
 	return nil
 }
 
+func (node *RuntimeWorker) reconnectWebSocketOrSwitchToPull(ctx context.Context, observedRevision uint64) error {
+	locked, err := node.lockRuntimeTransportTransitionAtPolicyRevision(observedRevision)
+	if err != nil || !locked {
+		return err
+	}
+	defer node.transportTransitionMu.Unlock()
+	epoch, _, previous := node.transport.beginTransition(RuntimeTransportConnectingWS)
+	node.closeTransport(previous, "websocket_reconnect")
+	connection, ready, err := node.dialWebSocketOnce(ctx, node.runtimeFallbackReason(runtimeFallbackWebSocketDropReconnect))
+	if err == nil {
+		err = node.resumeDurableStateWithClient(ctx, connection, true)
+	}
+	if err == nil {
+		if err = node.publishRuntimeTransport(epoch, RuntimeTransportWebSocket, connection); err != nil {
+			return err
+		}
+		node.stateMu.Lock()
+		node.ready = ready
+		node.stateMu.Unlock()
+		node.signalSpool()
+		node.logf("runtime transport active: ws")
+		return nil
+	}
+	if connection != nil {
+		node.closeTransport(connection, "websocket_reconnect_failed")
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if runtimeErrorIsPermanent(err) && !runtimeAttachErrorIsRetryable(err) {
+		return err
+	}
+	node.logRuntimeRetry("WebSocket reconnect", err)
+	node.transport.setState(RuntimeTransportSwitchingPull)
+	ready, err = node.attachPullWithRetry(ctx, true, node.runtimeFallbackReason(runtimeFallbackWebSocketToLongPoll))
+	if err != nil {
+		return err
+	}
+	if err = node.publishRuntimeTransport(epoch, RuntimeTransportPull, node.transport.callRuntimeClient()); err != nil {
+		return err
+	}
+	node.stateMu.Lock()
+	node.ready = ready
+	node.stateMu.Unlock()
+	node.signalSpool()
+	node.logf("runtime transport active: pull")
+	return nil
+}
+
 func (node *RuntimeWorker) switchToWebSocket(ctx context.Context, observedRevision uint64) error {
 	locked, err := node.lockRuntimeTransportTransitionAtPolicyRevision(observedRevision)
 	if err != nil || !locked {
@@ -356,7 +406,7 @@ func (node *RuntimeWorker) runtimeFallbackReason(transition runtimeFallbackTrans
 	switch transition {
 	case runtimeFallbackWebSocketToLongPoll, runtimeFallbackFailedWSProbeRestoreLongPoll:
 		return runtimeFallbackWebSocketUnavailable
-	case runtimeFallbackLongPollToWebSocket:
+	case runtimeFallbackLongPollToWebSocket, runtimeFallbackWebSocketDropReconnect:
 		return runtimeFallbackRecovery
 	case runtimeFallbackPolicySelected, runtimeFallbackSameTransportReconnect, runtimeFallbackPolicyRediscovery:
 		if RuntimeTransportMode(node.Transport) == RuntimeTransportAuto {

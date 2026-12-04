@@ -38,7 +38,7 @@ func TestRuntimeTransportAutoConfirmsBeforeExecuteAndSwitchesWSPullWS(t *testing
 	secondWSClient := newFakeRuntimeClient()
 	configureSwitchClient(secondWSClient, "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", tracker, secondWSResumed)
 	secondWS := newFakeRuntimeDuplex(secondWSClient)
-	dialer := &fakeRuntimeTransportDialer{connections: []RuntimeDuplexClient{firstWS, secondWS}}
+	dialer := &fakeRuntimeTransportDialer{connections: []RuntimeDuplexClient{firstWS}}
 
 	adapter := newBlockingSwitchAdapter()
 	node := newRuntimeWorkerForTest(t.TempDir(), pull, adapter)
@@ -79,6 +79,9 @@ func TestRuntimeTransportAutoConfirmsBeforeExecuteAndSwitchesWSPullWS(t *testing
 		t.Fatalf("adapter executions after WS to pull = %d", adapter.count.Load())
 	}
 
+	dialer.mu.Lock()
+	dialer.connections = append(dialer.connections, secondWS)
+	dialer.mu.Unlock()
 	dialer.allowProbe.Store(true)
 	select {
 	case <-secondWSResumed:
@@ -462,14 +465,18 @@ type fakeRuntimeTransportDialer struct {
 	connections []RuntimeDuplexClient
 	allowProbe  atomic.Bool
 	probeReason atomic.Value
+	onDial      func(context.Context)
 }
 
 func (dialer *fakeRuntimeTransportDialer) DialRuntimeWebSocket(
-	_ context.Context,
+	ctx context.Context,
 	_ RuntimeHelloPayload,
 ) (RuntimeDuplexClient, error) {
 	dialer.mu.Lock()
 	defer dialer.mu.Unlock()
+	if dialer.onDial != nil {
+		dialer.onDial(ctx)
+	}
 	if len(dialer.connections) == 0 {
 		return nil, errors.New("no WebSocket connection is available")
 	}
@@ -626,5 +633,95 @@ func stopRuntimeWorkerTest(t *testing.T, node *RuntimeWorker, runDone <-chan err
 	}
 	if err := <-runDone; err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestRuntimeTransportAutoReconnectsWebSocketBeforeFallingBackToPull(t *testing.T) {
+	pull := newFakeRuntimeClient()
+	var pullCreates atomic.Int32
+	pull.createFn = func(context.Context, RuntimeHelloPayload) (*RuntimeReadyPayload, error) {
+		pullCreates.Add(1)
+		return pull.readyPayload(), nil
+	}
+	firstWS := newFakeRuntimeDuplex(newFakeRuntimeClient())
+	secondWSClient := newFakeRuntimeClient()
+	secondWSClient.createFn = func(context.Context, RuntimeHelloPayload) (*RuntimeReadyPayload, error) {
+		ready := secondWSClient.readyPayload()
+		ready.CoreInstanceID = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+		return ready, nil
+	}
+	secondWS := newFakeRuntimeDuplex(secondWSClient)
+	dialer := &fakeRuntimeTransportDialer{connections: []RuntimeDuplexClient{firstWS, secondWS}}
+	var dialReasons []string
+	var reasonsMu sync.Mutex
+	dialer.onDial = func(ctx context.Context) {
+		reasonsMu.Lock()
+		dialReasons = append(dialReasons, string(runtimeFallbackReasonFromContext(ctx)))
+		reasonsMu.Unlock()
+	}
+	node := newRuntimeWorkerForTest(t.TempDir(), pull, testRuntimeHandlerFunc(func(context.Context, any, RuntimeContext) (any, error) {
+		return RuntimeJSONMap{"unused": true}, nil
+	}))
+	node.Transport = RuntimeTransportAuto
+	node.runtimeDialer = dialer
+	runDone := make(chan error, 1)
+	go func() { runDone <- node.Start(context.Background()) }()
+	waitForRuntimeTransport(t, node, RuntimeTransportWebSocketActive)
+
+	firstWS.disconnect(errors.New("edge reset"))
+	deadline := time.Now().Add(3 * time.Second)
+	var ready *RuntimeReadyPayload
+	for time.Now().Before(deadline) {
+		node.stateMu.RLock()
+		ready = node.ready
+		node.stateMu.RUnlock()
+		if ready != nil && ready.CoreInstanceID == "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb" {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if ready == nil || ready.CoreInstanceID != "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb" {
+		t.Fatalf("reconnected Core ready = %#v", ready)
+	}
+	waitForRuntimeTransport(t, node, RuntimeTransportWebSocketActive)
+	stopRuntimeWorkerTest(t, node, runDone)
+	if got := pullCreates.Load(); got != 0 {
+		t.Fatalf("Pull sessions created during WebSocket reconnect = %d, want 0", got)
+	}
+	reasonsMu.Lock()
+	defer reasonsMu.Unlock()
+	if len(dialReasons) != 2 || dialReasons[1] != string(runtimeFallbackRecovery) {
+		t.Fatalf("WebSocket dial reasons = %v, want reconnect reported as recovery", dialReasons)
+	}
+}
+
+func TestRuntimeTransportAutoFallsBackToPullWhenWebSocketReconnectConflicts(t *testing.T) {
+	pull := newFakeRuntimeClient()
+	var pullCreates atomic.Int32
+	pull.createFn = func(context.Context, RuntimeHelloPayload) (*RuntimeReadyPayload, error) {
+		pullCreates.Add(1)
+		return pull.readyPayload(), nil
+	}
+	firstWS := newFakeRuntimeDuplex(newFakeRuntimeClient())
+	conflictedClient := newFakeRuntimeClient()
+	conflictedClient.createFn = func(context.Context, RuntimeHelloPayload) (*RuntimeReadyPayload, error) {
+		return nil, runtimeSessionConflictTestError()
+	}
+	dialer := &fakeRuntimeTransportDialer{connections: []RuntimeDuplexClient{firstWS, newFakeRuntimeDuplex(conflictedClient)}}
+	node := newRuntimeWorkerForTest(t.TempDir(), pull, testRuntimeHandlerFunc(func(context.Context, any, RuntimeContext) (any, error) {
+		return RuntimeJSONMap{"unused": true}, nil
+	}))
+	node.Transport = RuntimeTransportAuto
+	node.runtimeDialer = dialer
+	node.RetryMinimum = time.Millisecond
+	node.RetryMaximum = 5 * time.Millisecond
+	runDone := make(chan error, 1)
+	go func() { runDone <- node.Start(context.Background()) }()
+	waitForRuntimeTransport(t, node, RuntimeTransportWebSocketActive)
+	firstWS.disconnect(errors.New("edge reset"))
+	waitForRuntimeTransport(t, node, RuntimeTransportPullActive)
+	stopRuntimeWorkerTest(t, node, runDone)
+	if pullCreates.Load() < 1 {
+		t.Fatalf("Pull was not attached after the WebSocket reconnect conflicted")
 	}
 }
