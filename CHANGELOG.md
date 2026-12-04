@@ -1,5 +1,21 @@
 # Changelog
 
+## Runtime WebSocket recovery after long-poll fallback — Unreleased
+
+- The Runtime WebSocket dial now offers only `http/1.1` in TLS ALPN and no
+  longer reuses the HTTP Transport's ALPN list. After a long-poll request,
+  net/http adds `h2` to that shared list, so a server that prefers HTTP/2
+  (for example Cloudflare) negotiated HTTP/2 and every WebSocket probe failed.
+  A Worker that fell back to long-poll then never returned to WebSocket. The
+  shared Transport is not modified and long-poll keeps using HTTP/2.
+- Failed WebSocket probes are logged as `runtime WebSocket probe retrying`
+  through the existing rate-limited retry log, without error message text.
+- When the platform policy sets `websocket_probe_interval_ms`, consecutive
+  probe failures now double the delay from that interval up to 5 minutes, or
+  keep the interval if it is already longer. A successful switch resets it.
+  Previously the interval stayed fixed, so an unreachable WebSocket cost one
+  full TCP and TLS handshake every interval indefinitely.
+
 ## Crash-safe Agent registration — Unreleased
 
 - `EnsureAgent` with the default `EnvRegistrationStore` records a pending

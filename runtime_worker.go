@@ -22,6 +22,7 @@ const (
 	RuntimeWorkerDefaultHeartbeatInterval       = 5 * time.Second
 	RuntimeWorkerDefaultRetryMinimum            = 250 * time.Millisecond
 	RuntimeWorkerDefaultRetryMaximum            = 15 * time.Second
+	runtimeWebSocketProbeBackoffMaximum         = 5 * time.Minute
 )
 
 // RuntimeWorker runs one reliable Runtime session. A worker is single-use;
