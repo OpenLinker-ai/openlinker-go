@@ -16,7 +16,6 @@ const (
 	runtimeFallbackWebSocketToLongPoll          runtimeFallbackTransition = "websocket_to_long_poll"
 	runtimeFallbackFailedWSProbeRestoreLongPoll runtimeFallbackTransition = "failed_websocket_probe_restore_long_poll"
 	runtimeFallbackLongPollToWebSocket          runtimeFallbackTransition = "long_poll_to_websocket"
-	runtimeFallbackWebSocketDropReconnect       runtimeFallbackTransition = "websocket_drop_reconnect"
 )
 
 func (node *RuntimeWorker) startInitialRuntimeTransport(parent context.Context) (*RuntimeReadyPayload, error) {
@@ -298,7 +297,7 @@ func (node *RuntimeWorker) reconnectWebSocketOrSwitchToPull(ctx context.Context,
 	defer node.transportTransitionMu.Unlock()
 	epoch, _, previous := node.transport.beginTransition(RuntimeTransportConnectingWS)
 	node.closeTransport(previous, "websocket_reconnect")
-	connection, ready, err := node.dialWebSocketOnce(ctx, node.runtimeFallbackReason(runtimeFallbackWebSocketDropReconnect))
+	connection, ready, err := node.dialWebSocketOnce(ctx, node.runtimeFallbackReason(runtimeFallbackSameTransportReconnect))
 	if err == nil {
 		err = node.resumeDurableStateWithClient(ctx, connection, true)
 	}
@@ -406,7 +405,7 @@ func (node *RuntimeWorker) runtimeFallbackReason(transition runtimeFallbackTrans
 	switch transition {
 	case runtimeFallbackWebSocketToLongPoll, runtimeFallbackFailedWSProbeRestoreLongPoll:
 		return runtimeFallbackWebSocketUnavailable
-	case runtimeFallbackLongPollToWebSocket, runtimeFallbackWebSocketDropReconnect:
+	case runtimeFallbackLongPollToWebSocket:
 		return runtimeFallbackRecovery
 	case runtimeFallbackPolicySelected, runtimeFallbackSameTransportReconnect, runtimeFallbackPolicyRediscovery:
 		if RuntimeTransportMode(node.Transport) == RuntimeTransportAuto {

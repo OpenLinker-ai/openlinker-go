@@ -690,8 +690,8 @@ func TestRuntimeTransportAutoReconnectsWebSocketBeforeFallingBackToPull(t *testi
 	}
 	reasonsMu.Lock()
 	defer reasonsMu.Unlock()
-	if len(dialReasons) != 2 || dialReasons[1] != string(runtimeFallbackRecovery) {
-		t.Fatalf("WebSocket dial reasons = %v, want reconnect reported as recovery", dialReasons)
+	if len(dialReasons) != 2 || dialReasons[1] != string(runtimeFallbackPolicyForced) {
+		t.Fatalf("WebSocket dial reasons = %v, want the same-transport reconnect reported as policy_forced", dialReasons)
 	}
 }
 

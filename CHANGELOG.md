@@ -17,7 +17,8 @@
   full TCP and TLS handshake every interval indefinitely.
 - In `auto` transport, a dropped WebSocket (for example close 1006 after an
   edge or network reset) is now redialed once immediately, reporting the
-  `recovery` reason. Long-poll is attached only when that redial fails, so a
+  same-transport `policy_forced` reason that Core accepts for WebSocket to
+  WebSocket attachments. Long-poll is attached only when that redial fails, so a
   transient drop no longer moves the Worker onto long-poll. Durable state is
   resumed on whichever transport is attached; explicit `ws` and `pull` modes
   are unchanged.
