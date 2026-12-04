@@ -1,0 +1,273 @@
+package openlinker
+
+import (
+	"context"
+	"errors"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
+)
+
+const redialTestCoreInstanceID = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+
+type redialTestHarness struct {
+	node        *RuntimeWorker
+	firstWS     *fakeRuntimeDuplex
+	secondWS    *fakeRuntimeDuplex
+	second      *fakeRuntimeClient
+	dialer      *fakeRuntimeTransportDialer
+	pullCreates atomic.Int32
+	runDone     chan error
+	dataDir     string
+}
+
+func newRedialTestHarness(t *testing.T) *redialTestHarness {
+	t.Helper()
+	harness := &redialTestHarness{runDone: make(chan error, 1)}
+	pull := newFakeRuntimeClient()
+	pull.createFn = func(context.Context, RuntimeHelloPayload) (*RuntimeReadyPayload, error) {
+		harness.pullCreates.Add(1)
+		return pull.readyPayload(), nil
+	}
+	pull.resumeFn = func(_ context.Context, request RuntimeResumePayload) (*RuntimeResumeResponse, error) {
+		return uploadSpoolDecisions(request), nil
+	}
+	first := newFakeRuntimeClient()
+	first.resumeFn = pull.resumeFn
+	harness.firstWS = newFakeRuntimeDuplex(first)
+	harness.second = newFakeRuntimeClient()
+	harness.second.createFn = func(context.Context, RuntimeHelloPayload) (*RuntimeReadyPayload, error) {
+		ready := harness.second.readyPayload()
+		ready.CoreInstanceID = redialTestCoreInstanceID
+		return ready, nil
+	}
+	harness.secondWS = newFakeRuntimeDuplex(harness.second)
+	harness.dialer = &fakeRuntimeTransportDialer{connections: []RuntimeDuplexClient{harness.firstWS, harness.secondWS}}
+	harness.dataDir = t.TempDir()
+	harness.node = newRuntimeWorkerForTest(harness.dataDir, pull, testRuntimeHandlerFunc(func(context.Context, any, RuntimeContext) (any, error) {
+		return RuntimeJSONMap{"unused": true}, nil
+	}))
+	harness.node.Transport = RuntimeTransportAuto
+	harness.node.runtimeDialer = harness.dialer
+	harness.node.webSocketRedialMinimumUptime = time.Nanosecond
+	return harness
+}
+
+func (harness *redialTestHarness) start(t *testing.T) {
+	t.Helper()
+	go func() { harness.runDone <- harness.node.Start(context.Background()) }()
+	waitForRuntimeTransport(t, harness.node, RuntimeTransportWebSocketActive)
+}
+
+func (harness *redialTestHarness) addPendingAssignment(t *testing.T) {
+	t.Helper()
+	store, err := OpenFileRuntimeStore(harness.dataDir)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	identity := testAttemptIdentity(store.Identity(), "redial")
+	if err = store.CreateAssignment(testAssignmentRecord(identity)); err != nil {
+		t.Fatalf("create assignment: %v", err)
+	}
+	if err = store.Close(); err != nil {
+		t.Fatalf("close store: %v", err)
+	}
+}
+
+func uploadSpoolDecisions(request RuntimeResumePayload) *RuntimeResumeResponse {
+	decisions := make([]RuntimeResumeAcceptedPayload, len(request.Attempts))
+	for index, attempt := range request.Attempts {
+		decisions[index] = RuntimeResumeAcceptedPayload{
+			AttemptIdentity: attempt.AttemptIdentity,
+			Decision:        RuntimeResumeUploadSpool,
+		}
+	}
+	return &RuntimeResumeResponse{Decisions: decisions}
+}
+
+func requireWorkerStillRunning(t *testing.T, runDone <-chan error) {
+	t.Helper()
+	select {
+	case err := <-runDone:
+		t.Fatalf("RuntimeWorker exited instead of falling back to long-poll: %v", err)
+	default:
+	}
+}
+
+func TestRuntimeWebSocketRedialFallsBackWhenConnectionClosesDuringResume(t *testing.T) {
+	harness := newRedialTestHarness(t)
+	var resumeCalls atomic.Int32
+	harness.second.resumeFn = func(context.Context, RuntimeResumePayload) (*RuntimeResumeResponse, error) {
+		resumeCalls.Add(1)
+		harness.secondWS.disconnect(errors.New("edge reset during resume"))
+		return nil, errors.New("runtime WebSocket is closed")
+	}
+	harness.addPendingAssignment(t)
+	harness.start(t)
+	harness.firstWS.disconnect(errors.New("edge reset"))
+	waitForRuntimeTransport(t, harness.node, RuntimeTransportPullActive)
+	requireWorkerStillRunning(t, harness.runDone)
+	stopRuntimeWorkerTest(t, harness.node, harness.runDone)
+	if got := resumeCalls.Load(); got != 1 {
+		t.Fatalf("resume calls on the closed WebSocket = %d, want 1", got)
+	}
+}
+
+func TestRuntimeWebSocketRedialPublishesReadyBeforeResume(t *testing.T) {
+	harness := newRedialTestHarness(t)
+	var observed atomic.Value
+	harness.second.resumeFn = func(_ context.Context, request RuntimeResumePayload) (*RuntimeResumeResponse, error) {
+		harness.node.stateMu.RLock()
+		ready := harness.node.ready
+		harness.node.stateMu.RUnlock()
+		if ready != nil {
+			observed.Store(ready.CoreInstanceID)
+		}
+		return uploadSpoolDecisions(request), nil
+	}
+	harness.addPendingAssignment(t)
+	harness.start(t)
+	harness.firstWS.disconnect(errors.New("edge reset"))
+	deadline := time.Now().Add(3 * time.Second)
+	for observed.Load() == nil && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	waitForRuntimeTransport(t, harness.node, RuntimeTransportWebSocketActive)
+	stopRuntimeWorkerTest(t, harness.node, harness.runDone)
+	if got, _ := observed.Load().(string); got != redialTestCoreInstanceID {
+		t.Fatalf("ready CoreInstanceID seen by resume = %q, want the redialed attachment %q", got, redialTestCoreInstanceID)
+	}
+}
+
+func TestRuntimeWebSocketRedialDoesNotPublishAClosedConnection(t *testing.T) {
+	harness := newRedialTestHarness(t)
+	harness.second.createFn = func(context.Context, RuntimeHelloPayload) (*RuntimeReadyPayload, error) {
+		ready := harness.second.readyPayload()
+		ready.CoreInstanceID = redialTestCoreInstanceID
+		harness.secondWS.disconnect(errors.New("closed right after ready"))
+		return ready, nil
+	}
+	var dials atomic.Int32
+	harness.dialer.onDial = func(context.Context) { dials.Add(1) }
+	harness.start(t)
+	harness.firstWS.disconnect(errors.New("edge reset"))
+	waitForRuntimeTransport(t, harness.node, RuntimeTransportPullActive)
+	requireWorkerStillRunning(t, harness.runDone)
+	stopRuntimeWorkerTest(t, harness.node, harness.runDone)
+	if harness.pullCreates.Load() < 1 {
+		t.Fatal("long-poll was not attached after the redialed WebSocket closed before activation")
+	}
+	if got := dials.Load(); got != 2 {
+		t.Fatalf("WebSocket dials = %d, want 2: the closed redial must not be published and redialed again", got)
+	}
+}
+
+func TestRuntimeWebSocketRedialFallsBackOnSessionConflictClose(t *testing.T) {
+	harness := newRedialTestHarness(t)
+	harness.second.resumeFn = func(context.Context, RuntimeResumePayload) (*RuntimeResumeResponse, error) {
+		harness.secondWS.disconnect(&websocket.CloseError{Code: 4409, Text: "RUNTIME_SESSION_CONFLICT"})
+		return nil, &websocket.CloseError{Code: 4409, Text: "RUNTIME_SESSION_CONFLICT"}
+	}
+	harness.addPendingAssignment(t)
+	harness.start(t)
+	harness.firstWS.disconnect(errors.New("edge reset"))
+	waitForRuntimeTransport(t, harness.node, RuntimeTransportPullActive)
+	requireWorkerStillRunning(t, harness.runDone)
+	stopRuntimeWorkerTest(t, harness.node, harness.runDone)
+}
+
+func TestRuntimeWebSocketDropSoonAfterActivationFallsBackWithoutRedial(t *testing.T) {
+	harness := newRedialTestHarness(t)
+	harness.node.webSocketRedialMinimumUptime = time.Hour
+	var dials atomic.Int32
+	harness.dialer.onDial = func(context.Context) { dials.Add(1) }
+	harness.start(t)
+	harness.firstWS.disconnect(errors.New("edge reset"))
+	waitForRuntimeTransport(t, harness.node, RuntimeTransportPullActive)
+	stopRuntimeWorkerTest(t, harness.node, harness.runDone)
+	if got := dials.Load(); got != 1 {
+		t.Fatalf("WebSocket dials = %d, want only the initial dial when the connection dropped right after activation", got)
+	}
+}
+
+func TestRuntimePolicyRecoverySignalAcceptsWebSocketErrorReplies(t *testing.T) {
+	signals := []error{
+		&Error{Code: "FORBIDDEN", Message: runtimeTransportForbiddenMessage},
+		&Error{Code: "FORBIDDEN", Message: runtimePolicyChangedMessage},
+		&Error{StatusCode: 403, Code: "FORBIDDEN", Message: runtimeTransportForbiddenMessage},
+		&websocket.CloseError{Code: websocket.ClosePolicyViolation, Text: runtimeTransportForbiddenMessage},
+		&websocket.CloseError{Code: websocket.ClosePolicyViolation, Text: runtimePolicyChangedMessage},
+	}
+	for _, err := range signals {
+		if !runtimePolicyRecoverySignal(err) {
+			t.Fatalf("policy recovery signal not recognized: %#v", err)
+		}
+	}
+	notSignals := []error{
+		&Error{StatusCode: 401, Code: "FORBIDDEN", Message: runtimeTransportForbiddenMessage},
+		&Error{Code: "FORBIDDEN", Message: "agent is disabled"},
+		&Error{Code: "VALIDATION_FAILED", Message: runtimeTransportForbiddenMessage},
+		&websocket.CloseError{Code: websocket.CloseAbnormalClosure, Text: runtimeTransportForbiddenMessage},
+	}
+	for _, err := range notSignals {
+		if runtimePolicyRecoverySignal(err) {
+			t.Fatalf("unrelated error treated as a policy recovery signal: %#v", err)
+		}
+	}
+}
+
+func TestRuntimeProbeWaitEndsWhenTransportLeavesLongPoll(t *testing.T) {
+	node := &RuntimeWorker{transport: newSwitchingRuntimeClient(nil)}
+	epoch, _, _ := node.transport.beginTransition(RuntimeTransportSwitchingPull)
+	if !node.transport.activateIfCurrent(epoch, RuntimeTransportPull, newFakeRuntimeClient()) {
+		t.Fatal("activate long-poll")
+	}
+	revision, _, _, _ := node.runtimePolicyTransportSnapshot()
+	waited := make(chan bool, 1)
+	started := time.Now()
+	go func() { waited <- node.waitForWebSocketProbe(context.Background(), time.Minute, revision) }()
+	time.Sleep(50 * time.Millisecond)
+	epoch, _, _ = node.transport.beginTransition(RuntimeTransportSwitchingWS)
+	if !node.transport.activateIfCurrent(epoch, RuntimeTransportWebSocket, newFakeRuntimeDuplex(newFakeRuntimeClient())) {
+		t.Fatal("activate WebSocket")
+	}
+	select {
+	case probe := <-waited:
+		if probe {
+			t.Fatal("probe wait asked for a probe after the transport left long-poll")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("probe wait kept sleeping after the transport left long-poll")
+	}
+	if elapsed := time.Since(started); elapsed > 3*time.Second {
+		t.Fatalf("probe wait returned after %s", elapsed)
+	}
+
+	idle := &RuntimeWorker{transport: newSwitchingRuntimeClient(nil)}
+	epoch, _, _ = idle.transport.beginTransition(RuntimeTransportSwitchingPull)
+	idle.transport.activateIfCurrent(epoch, RuntimeTransportPull, newFakeRuntimeClient())
+	revision, _, _, _ = idle.runtimePolicyTransportSnapshot()
+	if !idle.waitForWebSocketProbe(context.Background(), 20*time.Millisecond, revision) {
+		t.Fatal("probe wait did not ask for a probe after the delay on long-poll")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if idle.waitForWebSocketProbe(ctx, time.Minute, revision) {
+		t.Fatal("probe wait asked for a probe after cancellation")
+	}
+}
+
+func TestRuntimeWebSocketProbeDelayBacksOffWithoutPolicyInterval(t *testing.T) {
+	node := &RuntimeWorker{RetryMinimum: 250 * time.Millisecond, RetryMaximum: 15 * time.Second}
+	if got := node.webSocketProbeDelay(0); got != 250*time.Millisecond {
+		t.Fatalf("first probe delay = %s, want the retry minimum", got)
+	}
+	if got := node.webSocketProbeDelay(7); got != 32*time.Second {
+		t.Fatalf("probe delay after 7 failures = %s, want backoff beyond the retry maximum", got)
+	}
+	if got := node.webSocketProbeDelay(100); got != runtimeWebSocketProbeBackoffMaximum {
+		t.Fatalf("probe delay after many failures = %s, want %s", got, runtimeWebSocketProbeBackoffMaximum)
+	}
+}

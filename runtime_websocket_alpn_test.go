@@ -75,6 +75,10 @@ func TestRuntimeWebSocketProbeSucceedsAfterSharedTransportNegotiatedHTTP2(t *tes
 	if err = runtimeClient.ProbeRuntimeWebSocket(ctx); err != nil {
 		t.Fatalf("repeated WebSocket probe: %v", err)
 	}
+	deadline := time.Now().Add(3 * time.Second)
+	for upgrades.Load() < 2 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
 	if got := upgrades.Load(); got != 2 {
 		t.Fatalf("server WebSocket upgrades = %d, want 2", got)
 	}

@@ -664,6 +664,7 @@ func TestRuntimeTransportAutoReconnectsWebSocketBeforeFallingBackToPull(t *testi
 	}))
 	node.Transport = RuntimeTransportAuto
 	node.runtimeDialer = dialer
+	node.webSocketRedialMinimumUptime = time.Nanosecond
 	runDone := make(chan error, 1)
 	go func() { runDone <- node.Start(context.Background()) }()
 	waitForRuntimeTransport(t, node, RuntimeTransportWebSocketActive)
@@ -713,6 +714,7 @@ func TestRuntimeTransportAutoFallsBackToPullWhenWebSocketReconnectConflicts(t *t
 	}))
 	node.Transport = RuntimeTransportAuto
 	node.runtimeDialer = dialer
+	node.webSocketRedialMinimumUptime = time.Nanosecond
 	node.RetryMinimum = time.Millisecond
 	node.RetryMaximum = 5 * time.Millisecond
 	runDone := make(chan error, 1)

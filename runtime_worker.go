@@ -23,6 +23,8 @@ const (
 	RuntimeWorkerDefaultRetryMinimum            = 250 * time.Millisecond
 	RuntimeWorkerDefaultRetryMaximum            = 15 * time.Second
 	runtimeWebSocketProbeBackoffMaximum         = 5 * time.Minute
+	runtimeWebSocketProbeWaitCheck              = time.Second
+	runtimeWebSocketRedialMinimumUptime         = 30 * time.Second
 )
 
 // RuntimeWorker runs one reliable Runtime session. A worker is single-use;
@@ -59,37 +61,38 @@ type RuntimeWorker struct {
 	credentialManager   *runtimeCredentialManager
 	runtimeMTLSRequired bool
 
-	lifecycleMu            sync.Mutex
-	started                bool
-	completed              bool
-	done                   chan struct{}
-	runtimeCtx             context.Context
-	runtimeStop            context.CancelFunc
-	httpClient             *http.Client
-	transport              *switchingRuntimeClient
-	transportStop          context.CancelFunc
-	transportTransitionMu  sync.Mutex
-	store                  RuntimeStore
-	ready                  *RuntimeReadyPayload
-	transportPolicyMu      sync.RWMutex
-	transportOrder         []RuntimeTransportMode
-	sessionStaleAfter      time.Duration
-	webSocketProbeInterval time.Duration
-	webSocketProbeTimeout  time.Duration
-	policyHeartbeat        time.Duration
-	policyRetryMinimum     time.Duration
-	policyRetryMaximum     time.Duration
-	policySessionStale     time.Duration
-	policyProbeInterval    time.Duration
-	policyProbeTimeout     time.Duration
-	policyRecoveryMu       sync.Mutex
-	policyRevision         uint64
-	policyLastObserved     uint64
-	policyLastReady        *RuntimeReadyPayload
-	policyLastError        error
-	policyTerminalError    error
-	initialResumeComplete  bool
-	runtimeDiscovery       func(context.Context, string) (runtimeConnectionInformation, error)
+	lifecycleMu                  sync.Mutex
+	started                      bool
+	completed                    bool
+	done                         chan struct{}
+	runtimeCtx                   context.Context
+	runtimeStop                  context.CancelFunc
+	httpClient                   *http.Client
+	transport                    *switchingRuntimeClient
+	transportStop                context.CancelFunc
+	transportTransitionMu        sync.Mutex
+	store                        RuntimeStore
+	ready                        *RuntimeReadyPayload
+	transportPolicyMu            sync.RWMutex
+	transportOrder               []RuntimeTransportMode
+	sessionStaleAfter            time.Duration
+	webSocketProbeInterval       time.Duration
+	webSocketProbeTimeout        time.Duration
+	webSocketRedialMinimumUptime time.Duration
+	policyHeartbeat              time.Duration
+	policyRetryMinimum           time.Duration
+	policyRetryMaximum           time.Duration
+	policySessionStale           time.Duration
+	policyProbeInterval          time.Duration
+	policyProbeTimeout           time.Duration
+	policyRecoveryMu             sync.Mutex
+	policyRevision               uint64
+	policyLastObserved           uint64
+	policyLastReady              *RuntimeReadyPayload
+	policyLastError              error
+	policyTerminalError          error
+	initialResumeComplete        bool
+	runtimeDiscovery             func(context.Context, string) (runtimeConnectionInformation, error)
 
 	stateMu       sync.RWMutex
 	draining      bool

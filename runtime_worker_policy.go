@@ -307,6 +307,9 @@ func (node *RuntimeWorker) runtimeProbePolicy() (time.Duration, time.Duration) {
 
 func (node *RuntimeWorker) webSocketProbeDelay(failures int) time.Duration {
 	interval, _ := node.runtimeProbePolicy()
+	if interval <= 0 {
+		interval, _ = node.runtimeRetryPolicy()
+	}
 	ceiling := runtimeWebSocketProbeBackoffMaximum
 	if interval >= ceiling {
 		return interval

@@ -31,7 +31,8 @@ func (err *runtimePolicyRecoveryError) Unwrap() error { return err.cause }
 
 func runtimePolicyRecoveryHTTPError(err error) bool {
 	var runtimeErr *Error
-	if !errors.As(err, &runtimeErr) || runtimeErr.StatusCode != http.StatusForbidden || runtimeErr.Code != "FORBIDDEN" {
+	if !errors.As(err, &runtimeErr) || runtimeErr.Code != "FORBIDDEN" ||
+		(runtimeErr.StatusCode != http.StatusForbidden && runtimeErr.StatusCode != 0) {
 		return false
 	}
 	return runtimeErr.Message == runtimeTransportForbiddenMessage ||
@@ -41,7 +42,7 @@ func runtimePolicyRecoveryHTTPError(err error) bool {
 func runtimePolicyRecoveryWSClose(err error) bool {
 	var closeErr *websocket.CloseError
 	return errors.As(err, &closeErr) && closeErr.Code == websocket.ClosePolicyViolation &&
-		closeErr.Text == runtimePolicyChangedMessage
+		(closeErr.Text == runtimePolicyChangedMessage || closeErr.Text == runtimeTransportForbiddenMessage)
 }
 
 func runtimePolicyRecoverySignal(err error) bool {

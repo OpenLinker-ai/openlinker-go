@@ -384,6 +384,9 @@ func (node *RuntimeWorker) resumeDurableStateWithClient(parent context.Context, 
 		if runtimeErrorIsPermanent(err) {
 			return scrubRuntimeError(err)
 		}
+		if closedErr := runtimeDuplexClosedError(client); closedErr != nil {
+			return errors.Join(err, closedErr)
+		}
 		node.logRuntimeRetry("resume", err)
 		if err := node.waitRetry(parent, attempt); err != nil {
 			return err
