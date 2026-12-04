@@ -169,10 +169,72 @@ func TestRuntimeExplicitWebSocketResumeKeepsRetryingOnTheSameConnection(t *testi
 	for resumeCalls.Load() < 4 && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)
 	}
+	if got := resumeCalls.Load(); got < 4 {
+		t.Fatalf("resume calls on the reconnected WebSocket = %d, want at least 4", got)
+	}
 	waitForRuntimeTransport(t, harness.node, RuntimeTransportWebSocketActive)
 	stopRuntimeWorkerTest(t, harness.node, harness.runDone)
 	if got := dials.Load(); got != 2 {
 		t.Fatalf("WebSocket dials = %d, want the explicit ws reconnect to keep resuming on one connection", got)
+	}
+}
+
+func TestRuntimePolicyRediscoveryResumeBudgetFallsBackToPull(t *testing.T) {
+	harness := newRedialTestHarness(t)
+	harness.node.webSocketResumeRetryBudget = 50 * time.Millisecond
+	harness.second.resumeFn = func(context.Context, RuntimeResumePayload) (*RuntimeResumeResponse, error) {
+		return nil, &Error{StatusCode: 503, Code: "SERVICE_UNAVAILABLE", Message: "resume is unavailable"}
+	}
+	harness.addPendingAssignment(t)
+	node := harness.node
+	node.store = openRuntimeStoreForTest(t, harness.dataDir)
+	node.transport = newSwitchingRuntimeClient(node.runtimeClient)
+	node.transportOrder = []RuntimeTransportMode{RuntimeTransportWebSocket, RuntimeTransportPull}
+	node.runtimeCtx = context.Background()
+	node.spoolAllowed = make(map[string]spoolPermission)
+	harness.dialer.connections = []RuntimeDuplexClient{harness.secondWS}
+	done := make(chan error, 1)
+	go func() {
+		_, err := node.startRuntimeTransport(context.Background(), true)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("policy rediscovery transport: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("policy rediscovery kept retrying resume on the WebSocket instead of falling back to long-poll")
+	}
+	if kind, _, _ := node.transport.snapshot(); kind != RuntimeTransportPull {
+		t.Fatalf("transport after the resume budget = %q, want long-poll", kind)
+	}
+}
+
+func TestRuntimeResumeBudgetExpiryKeepsThePolicyCloseSignal(t *testing.T) {
+	node := newRuntimeWorkerForTest(t.TempDir(), newFakeRuntimeClient(), testRuntimeHandlerFunc(func(context.Context, any, RuntimeContext) (any, error) {
+		return RuntimeJSONMap{"unused": true}, nil
+	}))
+	node.RetryMinimum = time.Hour
+	node.RetryMaximum = time.Hour
+	store := openRuntimeStoreForTest(t, t.TempDir())
+	node.store = store
+	identity := testAttemptIdentity(store.Identity(), "policy")
+	if err := store.CreateAssignment(testAssignmentRecord(identity)); err != nil {
+		t.Fatal(err)
+	}
+	client := newFakeRuntimeClient()
+	connection := newFakeRuntimeDuplex(client)
+	client.resumeFn = func(context.Context, RuntimeResumePayload) (*RuntimeResumeResponse, error) {
+		go func() {
+			time.Sleep(10 * time.Millisecond)
+			connection.disconnect(&websocket.CloseError{Code: websocket.ClosePolicyViolation, Text: runtimePolicyChangedMessage})
+		}()
+		return nil, &Error{StatusCode: 503, Code: "SERVICE_UNAVAILABLE", Message: "resume is unavailable"}
+	}
+	err := node.resumeDurableStateWithin(context.Background(), connection, true, 100*time.Millisecond)
+	if !runtimePolicyRecoverySignal(err) {
+		t.Fatalf("resume error after the budget = %v, want the policy change close to stay visible", err)
 	}
 }
 

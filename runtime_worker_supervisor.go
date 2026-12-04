@@ -63,7 +63,7 @@ func (node *RuntimeWorker) startRuntimeTransportLocked(parent context.Context, r
 		var ready *RuntimeReadyPayload
 		var err error
 		if reconnect {
-			connection, ready, err = node.dialAndResumeWebSocket(parent, reason, false)
+			connection, ready, err = node.dialAndResumeWebSocket(parent, reason, node.autoAllowsPullFallback())
 		} else {
 			connection, ready, err = node.dialWebSocketOnce(parent, reason)
 		}
@@ -552,11 +552,11 @@ func (node *RuntimeWorker) dialAndResumeWebSocket(ctx context.Context, reason ru
 	node.stateMu.Lock()
 	node.ready = ready
 	node.stateMu.Unlock()
-	retryUntil := time.Time{}
+	retryBudget := time.Duration(0)
 	if pullFallback {
-		retryUntil = time.Now().Add(node.webSocketResumeBudget())
+		retryBudget = node.webSocketResumeBudget()
 	}
-	if err = node.resumeDurableStateWithin(ctx, connection, true, retryUntil); err != nil {
+	if err = node.resumeDurableStateWithin(ctx, connection, true, retryBudget); err != nil {
 		return connection, ready, err
 	}
 	if err = runtimeDuplexClosedError(connection); err != nil {

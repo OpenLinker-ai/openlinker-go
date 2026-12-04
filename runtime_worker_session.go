@@ -339,10 +339,10 @@ func (node *RuntimeWorker) resumeDurableState(parent context.Context) error {
 }
 
 func (node *RuntimeWorker) resumeDurableStateWithClient(parent context.Context, client RuntimeClient, reconnect bool) error {
-	return node.resumeDurableStateWithin(parent, client, reconnect, time.Time{})
+	return node.resumeDurableStateWithin(parent, client, reconnect, 0)
 }
 
-func (node *RuntimeWorker) resumeDurableStateWithin(parent context.Context, client RuntimeClient, reconnect bool, retryUntil time.Time) error {
+func (node *RuntimeWorker) resumeDurableStateWithin(parent context.Context, client RuntimeClient, reconnect bool, retryBudget time.Duration) error {
 	records, err := node.store.Assignments()
 	if err != nil || len(records) == 0 {
 		return err
@@ -379,8 +379,8 @@ func (node *RuntimeWorker) resumeDurableStateWithin(parent context.Context, clie
 
 	var response *RuntimeResumeResponse
 	retryParent, cancelRetries := parent, context.CancelFunc(func() {})
-	if !retryUntil.IsZero() {
-		retryParent, cancelRetries = context.WithDeadline(parent, retryUntil)
+	if retryBudget > 0 {
+		retryParent, cancelRetries = context.WithTimeout(parent, retryBudget)
 	}
 	defer cancelRetries()
 	for attempt := 0; ; attempt++ {
@@ -400,14 +400,14 @@ func (node *RuntimeWorker) resumeDurableStateWithin(parent context.Context, clie
 			return parent.Err()
 		}
 		if retryParent.Err() != nil {
-			return err
+			return runtimeResumeBudgetError(client, err)
 		}
 		node.logRuntimeRetry("resume", err)
 		if waitErr := node.waitRetry(retryParent, attempt); waitErr != nil {
 			if parent.Err() != nil {
 				return parent.Err()
 			}
-			return err
+			return runtimeResumeBudgetError(client, err)
 		}
 	}
 	if response == nil || len(response.Decisions) != len(records) {
@@ -750,4 +750,11 @@ func validRuntimeUUID(value string) bool {
 		}
 	}
 	return true
+}
+
+func runtimeResumeBudgetError(client RuntimeClient, err error) error {
+	if closedErr := runtimeDuplexClosedError(client); closedErr != nil {
+		return errors.Join(err, closedErr)
+	}
+	return err
 }
