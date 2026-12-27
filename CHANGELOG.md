@@ -1,5 +1,16 @@
 # Changelog
 
+## Shared Agent discovery — Unreleased
+
+- Add `Client.ListSharedAgents(ctx)` and the `SharedAgent` and
+  `ListSharedAgentsResponse` types for reading the current User Token's
+  active grants, run eligibility and optional connection status.
+- Add `RuntimeContext.InteractionPolicy` and `RequestInteraction` for
+  negotiated questions and approvals on a confirmed assignment. This requires
+  a compatible Core with interaction support. Existing workers without the
+  feature keep their previous behavior. A decision is bound to one attempt
+  and its original arguments.
+
 ## Crash-safe Agent registration — Unreleased
 
 - `EnsureAgent` with the default `EnvRegistrationStore` records a pending

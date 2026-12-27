@@ -143,6 +143,37 @@ func main() {
 
 `NewClient` 会拒绝 Agent Token；Agent Runtime 场景请使用 `NewRuntimeWorker`。
 
+## 与我共享的 Agent
+
+在支持协作的 Core 实例上，使用具有 `agents:read` 权限的 User Token 调用
+`ListSharedAgents`。Core 只返回仍然生效且编号、版本均与 Token 签发快照一致的授权。
+要查看后来新增的授权，需要重新签发 Token。
+
+```go
+shared, err := client.ListSharedAgents(context.Background())
+if err != nil {
+	log.Fatal(err)
+}
+for _, agent := range shared.Items {
+	fmt.Println(agent.ID, agent.Role, agent.CanRun)
+}
+```
+
+`GET /api/v1/collaboration/shared-agents` 返回不分页的 `ListSharedAgentsResponse`。
+每个 `SharedAgent` 包含 Agent 编号、slug、名称、描述、连接模式、角色（`caller`
+或 `manager`）、授权编号与版本。服务端省略连接状态时，`ConnectionStatus` 为空字符串。
+私有 Runtime Agent 的 `missing_feature` 表示已在线，但缺少 `collab_callers.v1`。
+Core 单独返回 `CanRun`。通过协作授权运行私有 Agent 还需同时具备 `agents:run`
+和 `shared-agents:run`。
+
+## 执行中提问与审批
+
+在支持交互的 Core 上，处理器确认分配后可通过 `RuntimeContext.InteractionPolicy()`
+查看当前策略。只发起本策略允许的问题或审批。调用 `RequestInteraction(ctx, request)`
+时须给上下文设置截止时间。Worker 协商交互能力，在返回决定前核对当前尝试、租约及参数绑定。
+能力缺失、取消、超时或尝试失效均不能授权执行工具。问题的答复不授予执行权。不要从 Run
+输入中的字段推断权限。
+
 ## 运行 Agent
 
 启动 run 并读取结果：
@@ -318,6 +349,7 @@ gRPC 是 A2A transport binding，不替代 OpenLinker Runtime。
 应用侧调用：
 
 - `ListAgents`
+- `ListSharedAgents`
 - `GetAgent`
 - `GetAgentCard`
 - `RunAgent`

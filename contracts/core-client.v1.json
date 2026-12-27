@@ -25,6 +25,30 @@
       "source": "openlinker-core/pkg/agent/market_handler.go"
     },
     {
+      "client_method": "listSharedAgents",
+      "http_method": "GET",
+      "path": "/api/v1/collaboration/shared-agents",
+      "auth": "access_token",
+      "required_scope": "agents:read",
+      "success_statuses": [
+        200
+      ],
+      "response_fields": [
+        "items",
+        "items[].id",
+        "items[].slug",
+        "items[].name",
+        "items[].description",
+        "items[].role",
+        "items[].connection_mode",
+        "items[].grant_id",
+        "items[].grant_version",
+        "items[].can_run",
+        "items[].connection_status"
+      ],
+      "source": "openlinker-core/pkg/agentgrant/handler.go"
+    },
+    {
       "client_method": "getAgent",
       "http_method": "GET",
       "path": "/api/v1/agents/{slug}",

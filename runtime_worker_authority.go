@@ -19,6 +19,7 @@ const runtimeAuthorityMetadataKey = "_openlinker_runtime_authority"
 var errRuntimeAuthorityInvalid = errors.New("runtime authority metadata is invalid")
 
 type runtimeAuthorityWire struct {
+	InteractionPolicyVersion           *int64   `json:"interaction_policy_version,omitempty"`
 	PrincipalScopeID                   string   `json:"principal_scope_id"`
 	Source                             string   `json:"source"`
 	ExecutionProfile                   string   `json:"execution_profile,omitempty"`

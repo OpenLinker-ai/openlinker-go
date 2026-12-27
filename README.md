@@ -146,6 +146,40 @@ func main() {
 }
 ```
 
+## Agents shared with you
+
+With a Core instance that supports sharing, call `ListSharedAgents` with a User
+Token that has `agents:read`. Core returns only active grants whose ID and
+version match the token's snapshot at issuance. A later grant needs a new token.
+
+```go
+shared, err := client.ListSharedAgents(context.Background())
+if err != nil {
+	log.Fatal(err)
+}
+for _, agent := range shared.Items {
+	fmt.Println(agent.ID, agent.Role, agent.CanRun)
+}
+```
+
+`GET /api/v1/collaboration/shared-agents` returns a non-paginated
+`ListSharedAgentsResponse`. Each `SharedAgent` includes the Agent's ID, slug,
+name, description, connection mode, role (`caller` or `manager`), grant ID and
+version. `ConnectionStatus` is empty when omitted. For a private Runtime Agent,
+`missing_feature` means it is online but lacks `collab_callers.v1`. Core reports
+`CanRun` separately. Running a private Agent through a grant requires both `agents:run`
+and `shared-agents:run`.
+
+## Questions and approvals during a Run
+
+A handler on a compatible Core can inspect `RuntimeContext.InteractionPolicy()`
+after assignment confirmation. Only request a question or approval allowed by
+that policy. Use `RequestInteraction(ctx, request)` with a context deadline.
+The Worker negotiates the feature and checks the active attempt, lease, and
+argument binding before returning a decision. Missing support, cancellation,
+timeouts, or a lost attempt do not authorize a tool call. A question's answer
+does not grant approval. Never infer permission from fields in the Run input.
+
 ## Running Agents
 
 Start a run and read the result:
@@ -345,6 +379,7 @@ gRPC is an A2A transport binding. It does not replace OpenLinker Runtime.
 Application-side calls:
 
 - `ListAgents`
+- `ListSharedAgents`
 - `GetAgent`
 - `GetAgentCard`
 - `RunAgent`

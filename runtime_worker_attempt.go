@@ -24,8 +24,9 @@ type activeRuntimeAttempt struct {
 	renewDone   chan struct{}
 	retireOnce  sync.Once
 
-	canceled atomic.Bool
-	finished atomic.Bool
+	canceled            atomic.Bool
+	finished            atomic.Bool
+	interactionConflict atomic.Bool
 
 	leaseMu        sync.RWMutex
 	leaseExpiresAt time.Time
@@ -124,6 +125,11 @@ func (node *RuntimeWorker) executeAttempt(attempt *activeRuntimeAttempt) {
 	node.stateMu.RLock()
 	ready := node.ready
 	node.stateMu.RUnlock()
+	policy, err := readInteractionPolicy(metadata, sdkAttemptIdentity(attempt.identity), node.OptionalFeatures)
+	if err != nil {
+		node.persistAttemptFailure(attempt, startedAt, "ASSIGNMENT_POLICY_INVALID", "assignment interaction policy is invalid")
+		return
+	}
 	authority, err := runtimeAuthorityFromMetadata(metadata, runtimeIdentity, ready)
 	if err != nil {
 		node.persistAttemptFailure(
@@ -136,6 +142,7 @@ func (node *RuntimeWorker) executeAttempt(attempt *activeRuntimeAttempt) {
 	}
 	handlerCtx, stopHandler := context.WithCancel(attempt.ctx)
 	runCtx := RuntimeContext{
+		interactionPolicy: policy,
 		RunID:             attempt.identity.RunID,
 		AgentID:           attempt.identity.AgentID,
 		AttemptIdentity:   sdkAttemptIdentity(attempt.identity),
@@ -144,6 +151,17 @@ func (node *RuntimeWorker) executeAttempt(attempt *activeRuntimeAttempt) {
 		RunDeadlineAt:     attempt.payload.RunDeadlineAt,
 		Input:             input,
 		Metadata:          metadata,
+	}
+	if policy.CanWait {
+		runCtx.requestInteraction = func(ctx context.Context, request RuntimeInteractionRequest) (RuntimeInteractionResult, error) {
+			if handlerCtx.Err() != nil || ctx == nil || attempt.finished.Load() {
+				return RuntimeInteractionResult{}, ErrRuntimeInteractionUnavailable
+			}
+			requestCtx, cancel := context.WithCancel(ctx)
+			stop := context.AfterFunc(handlerCtx, cancel)
+			defer func() { stop(); cancel() }()
+			return node.requestInteraction(requestCtx, attempt, policy, request)
+		}
 	}
 	if len(node.ExtensionRoutes) != 0 {
 		runCtx.Extensions = &RuntimeExtensions{
@@ -246,6 +264,10 @@ func (node *RuntimeWorker) executeAttempt(attempt *activeRuntimeAttempt) {
 	if attempt.canceled.Load() {
 		return
 	}
+	if attempt.interactionConflict.Load() {
+		node.persistAttemptFailure(attempt, startedAt, "INTERACTION_CONFLICT", "interaction identity conflict")
+		return
+	}
 	if errors.Is(attempt.ctx.Err(), context.DeadlineExceeded) {
 		result = RuntimeResult{
 			Status: "failed",
@@ -273,7 +295,7 @@ func (node *RuntimeWorker) executeAttempt(attempt *activeRuntimeAttempt) {
 }
 
 func (node *RuntimeWorker) persistRuntimeEvent(attempt *activeRuntimeAttempt, eventType string, payload any) error {
-	if !runtimeEventTypePattern.MatchString(eventType) || eventType == "run.completed" || eventType == "run.failed" || eventType == "run.canceled" || eventType == "run.stream.gap" {
+	if !runtimeEventTypePattern.MatchString(eventType) || eventType == "run.completed" || eventType == "run.failed" || eventType == "run.canceled" || eventType == "run.stream.gap" || eventType == "run.interaction.waiting" {
 		return errors.New("invalid or Core-owned runtime Event type")
 	}
 	payloadMap, err := runtimeObject(payload)

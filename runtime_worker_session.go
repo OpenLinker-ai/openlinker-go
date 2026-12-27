@@ -197,6 +197,16 @@ func (node *RuntimeWorker) handleClaimedAssignment(assigned *RuntimeRunAssignedP
 	if err != nil {
 		return err
 	}
+	declaration := RuntimeJSONMap{}
+	if raw, present := assigned.Metadata[runtimeInteractionMetadataKey]; present {
+		declaration[runtimeInteractionMetadataKey] = raw
+	}
+	if raw, present := assigned.Metadata[runtimeAuthorityMetadataKey]; present {
+		declaration[runtimeAuthorityMetadataKey] = raw
+	}
+	if _, err := readInteractionPolicy(declaration, assigned.AttemptIdentity, node.OptionalFeatures); err != nil {
+		return err
+	}
 	input, err := json.Marshal(assigned.Input)
 	if err != nil {
 		return errors.New("assignment input is not JSON encodable")

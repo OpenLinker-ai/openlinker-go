@@ -128,6 +128,14 @@ func (c *Client) ListAgents(ctx context.Context, params ListAgentsParams) (*Mark
 	return &out, nil
 }
 
+func (c *Client) ListSharedAgents(ctx context.Context) (*ListSharedAgentsResponse, error) {
+	var out ListSharedAgentsResponse
+	if err := c.do(ctx, http.MethodGet, "/collaboration/shared-agents", nil, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 func (c *Client) GetAgent(ctx context.Context, slug string) (*AgentDetailResponse, error) {
 	var out AgentDetailResponse
 	if err := c.do(ctx, http.MethodGet, "/agents/"+url.PathEscape(slug), nil, nil, &out); err != nil {

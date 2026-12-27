@@ -229,6 +229,9 @@ func openFileRuntimeStore(dataDir string, startSession bool) (_ *FileRuntimeStor
 	if err := store.reconcileSpoolAndJournalLocked(); err != nil {
 		return nil, err
 	}
+	if err := store.recoverInteractions(startSession); err != nil {
+		return nil, err
+	}
 	store.identity = RuntimeIdentity{WorkerID: identityDisk.WorkerID, SessionEpoch: identityDisk.SessionEpoch}
 	if startSession {
 		identity, err := startRuntimeSession(absDir, identityDisk)
@@ -811,7 +814,7 @@ func runtimeDurableRecordsExist(dataDir string) (bool, error) {
 			return false, err
 		}
 	}
-	for _, subdirectory := range []string{assignmentSpoolDirectory, eventSpoolDirectory, resultSpoolDirectory} {
+	for _, subdirectory := range []string{assignmentSpoolDirectory, eventSpoolDirectory, resultSpoolDirectory, interactionSpoolDirectory} {
 		entries, err := os.ReadDir(filepath.Join(dataDir, subdirectory))
 		if errors.Is(err, os.ErrNotExist) {
 			continue

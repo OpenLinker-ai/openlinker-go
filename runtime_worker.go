@@ -443,6 +443,9 @@ func (node *RuntimeWorker) applyDefaultsAndValidate() error {
 		return err
 	}
 	node.OptionalFeatures = features
+	if err := node.validateInteractionFeatures(features); err != nil {
+		return err
+	}
 	routes, registry, err := normalizeRuntimeExtensionRoutes(node.ExtensionRoutes)
 	if err != nil {
 		return err
