@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"sync"
 )
@@ -19,8 +20,9 @@ type runtimeBatchProgress struct {
 }
 
 type runtimeBatchSubmission struct {
-	done chan struct{}
-	err  error
+	done        chan struct{}
+	err         error
+	interrupted bool
 }
 
 func (p *runtimeBatchProgress) close() {
@@ -76,54 +78,64 @@ func (p *runtimeBatchProgress) order(ref string) []string {
 
 func (call *runtimeProtectedCall) advance(ctx context.Context, view *RuntimeDelegatedBatch, after int64) (*RuntimeDelegatedBatch, error) {
 	p := &call.progress
-	p.mu.Lock()
-	if p.closed {
-		p.mu.Unlock()
-		return nil, ErrRuntimeAttemptUnavailable
-	}
-	if p.ref != view.BatchRef {
-		p.mu.Unlock()
-		return view, nil
-	}
-	if !batchNeedsInput(view, view.NextSeq > after) {
-		if view.Revision >= p.revision && !batchNeedsInput(view, true) {
-			p.body = nil
-			p.revision = view.Revision
-		}
-		p.mu.Unlock()
-		return view, nil
-	}
-	slots := p.slots
-	body := p.body
-	flight := p.pending
-	submit := flight == nil && body != nil && view.Revision >= p.revision
-	if submit {
-		flight = &runtimeBatchSubmission{done: make(chan struct{})}
-		p.pending = flight
-	}
-	p.mu.Unlock()
-	if submit {
-		current, err := call.exchangeBatch(ctx, "delegate_batch", body, view.BatchRef, 0, slots)
-		if err == nil {
-			err = p.retain(current, body, slots)
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
 		p.mu.Lock()
-		flight.err = err
-		p.pending = nil
-		close(flight.done)
-		p.mu.Unlock()
-	} else if flight != nil {
-		select {
-		case <-flight.done:
-		case <-call.handler.Done():
+		if p.closed {
+			p.mu.Unlock()
 			return nil, ErrRuntimeAttemptUnavailable
-		case <-ctx.Done():
-			return nil, ctx.Err()
 		}
+		if p.ref != view.BatchRef {
+			p.mu.Unlock()
+			return view, nil
+		}
+		if !batchNeedsInput(view, view.NextSeq > after) {
+			if view.Revision >= p.revision && !batchNeedsInput(view, true) {
+				p.body = nil
+				p.revision = view.Revision
+			}
+			p.mu.Unlock()
+			return view, nil
+		}
+		slots := p.slots
+		body := p.body
+		flight := p.pending
+		submit := flight == nil && body != nil && view.Revision >= p.revision
+		if submit {
+			flight = &runtimeBatchSubmission{done: make(chan struct{})}
+			p.pending = flight
+		}
+		p.mu.Unlock()
+		if submit {
+			current, err := call.exchangeBatch(ctx, "delegate_batch", body, view.BatchRef, 0, slots)
+			if err == nil {
+				err = p.retain(current, body, slots)
+			}
+			p.mu.Lock()
+			flight.err = err
+			flight.interrupted = ctx.Err() != nil && errors.Is(err, ctx.Err())
+			p.pending = nil
+			close(flight.done)
+			p.mu.Unlock()
+		} else if flight != nil {
+			select {
+			case <-flight.done:
+			case <-call.handler.Done():
+				return nil, ErrRuntimeAttemptUnavailable
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		if flight != nil && flight.err != nil && (submit || !flight.interrupted) {
+			return nil, flight.err
+		}
+		req := runtimeBatchReadRequest{BatchRef: view.BatchRef, AfterSeq: after}
+		fresh, err := call.exchangeBatch(ctx, "get_delegated_batch", req, view.BatchRef, after, slots)
+		if err != nil || flight == nil || !flight.interrupted {
+			return fresh, err
+		}
+		view = fresh
 	}
-	if flight != nil && flight.err != nil {
-		return nil, flight.err
-	}
-	req := runtimeBatchReadRequest{BatchRef: view.BatchRef, AfterSeq: after}
-	return call.exchangeBatch(ctx, "get_delegated_batch", req, view.BatchRef, after, slots)
 }

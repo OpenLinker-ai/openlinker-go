@@ -31,6 +31,17 @@ func TestRuntimePullReattachesAfterTransientGatewayErrors(t *testing.T) {
 			case 4:
 				http.Error(w, "timeout", 504)
 				return
+			case 5:
+				w.Header().Set("Content-Type", "text/html; charset=UTF-8")
+				w.WriteHeader(403)
+				_, _ = io.WriteString(w, "<p>proxy</p>")
+				return
+			case 6:
+				http.Error(w, "upstream not routed", 404)
+				return
+			case 7:
+				http.Error(w, "upstream size exceeded", 413)
+				return
 			}
 		}
 		p.ServeHTTP(w, r)
@@ -41,13 +52,20 @@ func TestRuntimePullReattachesAfterTransientGatewayErrors(t *testing.T) {
 		handlers.Add(1)
 		return RuntimeResult{Output: map[string]any{"resumed": true}}, nil
 	})
-	if optionalAwait(t, p.submitted).Output["resumed"] != true || attempts.Load() != 5 || handlers.Load() != 1 {
+	if optionalAwait(t, p.submitted).Output["resumed"] != true || attempts.Load() != 8 || handlers.Load() != 1 {
 		t.Fatal("failed to attach exactly once after temporary failures")
 	}
 	p.awaitEmpty()
 }
 
 func TestRuntimeGatewayRejectsAmbiguousData(t *testing.T) {
+	for _, media := range []string{"application/octet-stream", "application/xhtml+xml", "text/xml", "text/html; charset=utf-8"} {
+		err := parseRuntimeError(&http.Response{StatusCode: 413, Header: http.Header{"Content-Type": {media}}, Body: io.NopCloser(strings.NewReader("<p>private proxy detail</p>"))})
+		var status *Error
+		if !errors.As(err, &status) || status.StatusCode != 413 || retryInteraction(err) || runtimeErrorIsPermanent(err) || durableRuntimeErrorIsFatal(err) || strings.Contains(err.Error(), "private proxy detail") {
+			t.Errorf("unexpected %s gateway response %v", media, err)
+		}
+	}
 	for _, sample := range []string{"temporary", "[", "null", " false ", "\"unavailable\"", "{\"error\":{}}"} {
 		err := parseRuntimeError(&http.Response{StatusCode: http.StatusBadGateway, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(sample))})
 		if err == nil || retryInteraction(err) {
@@ -62,13 +80,27 @@ func TestRuntimeGatewayRejectsAmbiguousData(t *testing.T) {
 		{503, "temporary-upstream-detail", false},
 		{502, "<html>temporary-upstream-detail</html>", false},
 		{429, "temporary-upstream-detail", false},
-		{403, "temporary-upstream-detail", true},
+		{403, "temporary-upstream-detail", false},
+		{404, "<html>temporary-upstream-detail</html>", false},
+		{413, "temporary-upstream-detail", false},
+		{403, `{"error":{"code":"FORBIDDEN","code":"FORBIDDEN","message":"blocked"}}`, true},
 		{503, `{"error":{"code":"UNAUTHORIZED"},"error":{}}`, true},
 		{503, `{"error":{`, true},
 	} {
 		err := parseRuntimeError(&http.Response{StatusCode: sample.status, Body: io.NopCloser(strings.NewReader(sample.body))})
-		if err == nil || errors.Is(err, ErrRuntimeProtocolMismatch) != sample.fatal || retryInteraction(err) == sample.fatal || strings.Contains(err.Error(), "temporary-upstream-detail") {
+		retryable := !sample.fatal && (sample.status == 429 || sample.status >= 500)
+		if err == nil || errors.Is(err, ErrRuntimeProtocolMismatch) != sample.fatal || retryInteraction(err) != retryable || strings.Contains(err.Error(), "temporary-upstream-detail") {
 			t.Errorf("status %d unexpected error classification %v", sample.status, err)
 		}
+		if !sample.fatal {
+			var status *Error
+			if !errors.As(err, &status) || status.StatusCode != sample.status || status.Code != "" || len(status.ResponseBody) > 0 || status.Details != nil || runtimeErrorIsPermanent(err) || durableRuntimeErrorIsFatal(err) {
+				t.Errorf("status %d lost its bounded gateway failure", sample.status)
+			}
+		}
+	}
+	err := parseRuntimeError(&http.Response{StatusCode: 403, Header: http.Header{"Content-Type": {"text/plain"}}, Body: io.NopCloser(strings.NewReader(`{"error":{"code":"FORBIDDEN","message":"permission denied"}}`))})
+	if !runtimeErrorIsPermanent(err) || retryInteraction(err) || runtimeErrorCode(err) != "FORBIDDEN" {
+		t.Fatal("a real authorization decision was treated as a gateway outage")
 	}
 }
