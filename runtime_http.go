@@ -417,6 +417,17 @@ func parseRuntimeError(response *http.Response) error {
 	if int64(len(raw)) > RuntimeMaxMessageBytes || len(bytes.TrimSpace(raw)) == 0 {
 		return errors.New("openlinker: runtime error response is empty or too large")
 	}
+	status := response.StatusCode
+	if status == http.StatusRequestTimeout || status == http.StatusTooManyRequests || status >= 500 && status < 600 {
+		media, _, _ := strings.Cut(response.Header.Get("Content-Type"), ";")
+		body := bytes.TrimSpace(raw)
+		switch strings.ToLower(strings.TrimSpace(media)) {
+		case "", "text/plain", "text/html":
+			if !bytes.ContainsAny(body[:1], "{[\"") && !json.Valid(body) {
+				return &Error{StatusCode: status, Message: http.StatusText(status), RetryAfter: retryAfter(response.Header)}
+			}
+		}
+	}
 	var envelope RuntimeErrorEnvelope
 	if err := decodeRuntimeResponse(bytes.NewReader(raw), &envelope); err != nil {
 		return fmt.Errorf("openlinker: decode runtime error response: %w", err)
