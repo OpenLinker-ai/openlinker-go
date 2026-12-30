@@ -174,6 +174,42 @@ Core 单独返回 `CanRun`。通过协作授权运行私有 Agent 还需同时�
 能力缺失、取消、超时或尝试失效均不能授权执行工具。问题的答复不授予执行权。不要从 Run
 输入中的字段推断权限。
 
+## 隔离会话与预批委派
+
+这些能力默认关闭。宿主通过 `RuntimeWorkerConfig.OptionalFeatures` 选择，Core 回送对应
+能力并为当前运行、尝试和栅栏提供可信声明。缺少必要能力时 Worker 在确认前拒绝受保护
+分配，运行中能力收窄会取消处理器。普通分配和原有单次委派行为保持不变。
+
+| 宿主角色 | 声明的能力 |
+| --- | --- |
+| 隔离文本会话 | `RuntimeFreshSessionFeature` |
+| 隔离文本与文件 | 在文本会话基础上增加 `RuntimeReadOnlyInputFeature` |
+| 批次父任务 | `RuntimeDelegatedRunReadFeature`、`RuntimeDelegationBatchFeature`、`RuntimeDelegationJoinPendingFeature` |
+| 只读子任务 | 在批次基础上增加 `RuntimeDelegationReadOnlyFeature` |
+| 同时支持父任务和子任务 | 在只读子任务基础上增加 `RuntimeDelegationParentFeature` |
+
+通过 `RuntimeContext.FreshSession()` 取得本轮获准的受众、历史和有序输入。根和隔离引用
+不能放入提示词。建立独立的私有会话后，先调用
+`ConfirmSessionStart(ctx, sessionSHA256, channel)` 确认启动。纯文本轮次只接收
+`Input.message`。有材料时调用 `ReceiveReadOnlyInputs(ctx, receive)`，回调依次取得
+尝试上下文、描述、字节偏移和分段内容。每段写入并持久保存接收依据后才返回 nil。
+Worker 校验分段和整件摘要，逐段确认，最后再向 Core 核实访问权。仅在整个调用成功后，
+按序使用索引零的正文和后续文件。出现错误立即停止。读取响应丢失时不能自动重读。
+
+`IsDelegatedBatchChild()` 为真时只走独立的只读处理器。仅在 `CanDelegateBatch()`
+为真时提供批次操作。使用 `DelegateBatch` 发送已批准的有序计划，恢复时保留原键原包。
+`GetDelegatedBatch` 和 `WaitDelegatedBatch` 返回完整快照和游标之后的事件。初次传零，
+后续用 `NextSeq` 继续。等待最多 30 秒，并受当前尝试有效期约束。非零等待收到
+新许可或预留变更时，同一存活的父尝试会重供原包，再从原游标按现权读取快照。
+有序输入只在该尝试仍需重供时保存在内存里。普通查询和零时长等待都不会启动分支。
+父结果提前提交收到
+`JOIN_PENDING` 时，Worker 保留待交结果、维持续租，按原身份重新核对，直至 Core 给出
+终态。禁止另起 Worker 共用同一存储。
+
+执行请求已经发出而宿主无法证实远端执行结束时，处理器须返回
+`ErrRuntimeStopUnconfirmed`。Worker 上报 `STOP_UNCONFIRMED`，不会回执已停止。
+授权、结算和终态均以 Core 为准。
+
 ## 运行 Agent
 
 启动 run 并读取结果：

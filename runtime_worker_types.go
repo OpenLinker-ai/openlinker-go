@@ -192,6 +192,7 @@ type RuntimeContext struct {
 	readDelegatedRun   func(context.Context, string) (*RuntimeDelegatedRun, error)
 	interactionPolicy  RuntimeInteractionPolicy
 	requestInteraction func(context.Context, RuntimeInteractionRequest) (RuntimeInteractionResult, error)
+	protected          *runtimeProtectedCall
 }
 
 // RuntimeAuthorityContext is Core-owned execution identity that must never be

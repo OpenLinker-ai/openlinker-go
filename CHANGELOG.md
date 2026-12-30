@@ -1,5 +1,18 @@
 # Changelog
 
+## Isolated sessions and approved delegation batches — Unreleased
+
+- Add opt-in, attempt-bound session start, read-only segmented input and
+  ordered batch operations on `RuntimeContext`. Existing workers keep their
+  default features and single-call behavior.
+- Preserve the original queued result, lease and cancellation channel on a
+  negotiated `JOIN_PENDING` response over WebSocket or HTTP. A host can return
+  `ErrRuntimeStopUnconfirmed` when remote completion cannot be established.
+- Reject incomplete feature combinations, malformed protected declarations
+  and ambiguous duplicate fields in assignment, ready and error payloads.
+  Hosts that previously advertised only part of the new feature set must
+  declare the complete role or remove those optional features.
+
 ## Shared Agent discovery — Unreleased
 
 - Add `Client.ListSharedAgents(ctx)` and the `SharedAgent` and

@@ -18,6 +18,8 @@ import (
 type spoolPermission struct {
 	events bool
 	result bool
+	joinAt time.Time
+	joinBy time.Time
 }
 
 func (node *RuntimeWorker) runtimeHello() RuntimeHelloPayload {
@@ -108,9 +110,7 @@ func (node *RuntimeWorker) heartbeatOnce(ctx context.Context) error {
 	if ready == nil {
 		return fmt.Errorf("%w: heartbeat ready response", ErrRuntimeProtocolMismatch)
 	}
-	node.stateMu.Lock()
-	node.ready = ready
-	node.stateMu.Unlock()
+	node.updateRuntimeReady(ready, true)
 	return nil
 }
 
@@ -197,15 +197,21 @@ func (node *RuntimeWorker) handleClaimedAssignment(assigned *RuntimeRunAssignedP
 	if err != nil {
 		return err
 	}
-	declaration := RuntimeJSONMap{}
-	if raw, present := assigned.Metadata[runtimeInteractionMetadataKey]; present {
-		declaration[runtimeInteractionMetadataKey] = raw
-	}
-	if raw, present := assigned.Metadata[runtimeAuthorityMetadataKey]; present {
-		declaration[runtimeAuthorityMetadataKey] = raw
-	}
-	if _, err := readInteractionPolicy(declaration, assigned.AttemptIdentity, node.OptionalFeatures); err != nil {
-		return err
+	node.stateMu.RLock()
+	ready := node.ready
+	node.stateMu.RUnlock()
+	protection, scopeErr := runtimeProtectedAssignment(*assigned, node.OptionalFeatures, ready)
+	if protection == nil && scopeErr == nil {
+		declaration := RuntimeJSONMap{}
+		if raw, present := assigned.Metadata[runtimeInteractionMetadataKey]; present {
+			declaration[runtimeInteractionMetadataKey] = raw
+		}
+		if raw, present := assigned.Metadata[runtimeAuthorityMetadataKey]; present {
+			declaration[runtimeAuthorityMetadataKey] = raw
+		}
+		if _, err := readInteractionPolicy(declaration, assigned.AttemptIdentity, node.OptionalFeatures); err != nil {
+			return err
+		}
 	}
 	input, err := json.Marshal(assigned.Input)
 	if err != nil {
@@ -230,6 +236,12 @@ func (node *RuntimeWorker) handleClaimedAssignment(assigned *RuntimeRunAssignedP
 		return err
 	}
 	admitted, draining := node.assignmentAdmitted(localIdentity.AttemptID)
+	if scopeErr != nil {
+		if record.State == AssignmentStateReceived || record.State == AssignmentStateRejectSent {
+			return node.rejectAssignmentWithReason(record, RuntimeRejectRequiredFeatureMissing)
+		}
+		return scopeErr
+	}
 	if record.State == AssignmentStateReceived && (draining || !admitted) {
 		return node.rejectAssignment(record)
 	}
@@ -313,16 +325,20 @@ func (node *RuntimeWorker) ackAssignmentWithRetry(identity AttemptIdentity) (*Ru
 }
 
 func (node *RuntimeWorker) rejectAssignment(record AssignmentJournalRecord) error {
+	reason := RuntimeRejectNodeAtCapacity
+	if node.isDraining() {
+		reason = RuntimeRejectNodeDraining
+	}
+	return node.rejectAssignmentWithReason(record, reason)
+}
+
+func (node *RuntimeWorker) rejectAssignmentWithReason(record AssignmentJournalRecord, reason RuntimeAssignmentRejectReason) error {
 	if record.State == AssignmentStateReceived {
 		if _, err := node.store.AdvanceAssignment(record.Identity.AssignmentMessageID, AssignmentStateRejectSent); err != nil {
 			return err
 		}
 	}
 	capacity, inflight := node.capacitySnapshot()
-	reason := RuntimeRejectNodeAtCapacity
-	if node.isDraining() {
-		reason = RuntimeRejectNodeDraining
-	}
 	for attempt := 0; ; attempt++ {
 		_, err := node.runtimeClient.RejectRuntimeAssignment(node.runtimeCtx, RuntimeAssignmentRejectPayload{
 			AttemptIdentity: sdkAttemptIdentity(record.Identity),
@@ -615,6 +631,8 @@ func eventRanges(events []EventSpoolRecord) []RuntimeEventRange {
 
 func (node *RuntimeWorker) allowSpool(attemptID string, permission spoolPermission) {
 	node.stateMu.Lock()
+	previous := node.spoolAllowed[attemptID]
+	permission.joinAt, permission.joinBy = previous.joinAt, previous.joinBy
 	node.spoolAllowed[attemptID] = permission
 	node.stateMu.Unlock()
 }

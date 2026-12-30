@@ -421,6 +421,9 @@ func (c *Client) newRequestWithTokenAndHeadersBytes(ctx context.Context, method,
 	if err != nil {
 		return nil, err
 	}
+	if ctx.Value(runtimeSingleUseBody{}) == true {
+		req.GetBody = nil
+	}
 	req.Header.Set("Accept", accept)
 	req.Header.Set("X-OpenLinker-SDK", c.sdkAgent)
 	if body != nil {

@@ -360,9 +360,9 @@ func (node *RuntimeWorker) recoverRuntimePolicyLocked(ctx context.Context) (*Run
 	if err != nil {
 		return nil, &runtimePolicyRecoveryError{cause: err}
 	}
-	node.stateMu.Lock()
-	node.ready = ready
-	node.stateMu.Unlock()
+	if !node.initialResumeComplete {
+		node.setRuntimeReady(ready)
+	}
 	node.signalSpool()
 	node.logf("runtime transport policy recovered through canonical rediscovery")
 	return ready, nil

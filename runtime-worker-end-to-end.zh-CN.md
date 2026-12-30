@@ -540,6 +540,32 @@ terminationGracePeriodSeconds: 90
 
 只有以上检查全部完成，才应把 RuntimeWorker 标记为生产可用。
 
+### 隔离会话和委派批次的可选验收
+
+在 SDK 模块下使用构建宿主时的 Go 工具链复验。以下测试使用本地 HTTP、WebSocket 协议端和
+独立临时加密存储。
+
+```sh
+go test -count=1 -v -run '^TestRuntime(Protected|Fresh|DelegationBatch|Join|Optional)' .
+GOWORK=off go test -count=1 -v -run '^TestRuntime(Protected|Fresh|DelegationBatch|Join|Optional)' .
+```
+
+宿主验收另需接入支持相关能力的测试 Core。用独立宿主身份和合成消息，分别跑 WebSocket 和
+HTTP 拉取。记录模块版本、实际传输、尝试标识、请求次数和结论。记录中不得包含凭据、提示词、
+历史正文和材料字节。
+
+1. 仅开普通能力，确认普通分配正常。受保护分配必须满足[宿主角色](README.zh-CN.md#隔离会话与预批委派)
+   对应的全部能力。
+2. 创建新隔离会话，完成第二次授权轮次。向 Core 确认私有会话摘要，查看提供方实际请求，
+   只应出现本根获准的历史，不能含其他根的标记。
+3. 发送正文和超过 1 MiB 的文件，按序核对宿主及提供方取得的字节。丢弃读取响应，确认停止交付。
+   丢弃确认响应，确认只补发原区间的回执，没有重新取件。
+4. 批准两个槽的组合，Core 受理后断开。相同宿主重连，确认原键原包只对应一个组，
+   失败槽仍可辨认。长等待时另行查询并取消父任务，确认失效尝试不再返回结果。
+5. 提前提交父结果，终态确认或明确撤销前保留原队列，验证连接存续期间仍续租。
+   重连后比对结果标识及事件序号。停止失败码为 `STOP_UNCONFIRMED` 时，
+   Core 应继续保留未明占用，直到控制面核清事实。
+
 ## 17. 相关文档和示例
 
 - [Runtime 示例总览](./example/runtime/README.zh-CN.md)

@@ -443,6 +443,12 @@ func decodeRuntimeResponse(body io.Reader, out any) error {
 	if int64(len(raw)) > RuntimeMaxMessageBytes || len(bytes.TrimSpace(raw)) == 0 {
 		return errors.New("runtime response is empty or too large")
 	}
+	switch out.(type) {
+	case *RuntimeRunAssignedPayload, *RuntimeErrorBody, *RuntimeErrorEnvelope, *RuntimeReadyPayload:
+		if err := runtimeUniqueJSON(raw); err != nil {
+			return err
+		}
+	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(out); err != nil {
@@ -452,7 +458,7 @@ func decodeRuntimeResponse(body io.Reader, out any) error {
 	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
 		return errors.New("runtime response contains trailing JSON")
 	}
-	return nil
+	return runtimeValidateDecodedFields(raw, out)
 }
 
 func validateRuntimeHello(value RuntimeHelloPayload) error {
@@ -741,6 +747,9 @@ func validateRuntimeCancellationState(value RuntimeRunCancellationState) error {
 }
 
 func validateRuntimeErrorBody(value RuntimeErrorBody) error {
+	if !runtimeJoinFieldsValid(value) {
+		return ErrRuntimeProtocolMismatch
+	}
 	if !validRuntimeErrorCode(value.Code) || !runtimeText(value.Message, 500) ||
 		(value.CurrentRunStatus != "" && !runtimeRunStatus(value.CurrentRunStatus)) ||
 		(value.CurrentDispatchState != "" && !runtimeDispatchState(value.CurrentDispatchState)) {
@@ -871,7 +880,7 @@ func validRuntimeErrorCode(code string) bool {
 		"RUNTIME_CLIENT_UPGRADE_REQUIRED", "RUNTIME_REQUIRED_FEATURE_MISSING", "RUN_CANCEL_REQUESTED",
 		"RUN_CANCEL_UNCONFIRMED", "RUNTIME_RETRY_EXHAUSTED", "RUNTIME_DISPATCH_TIMEOUT",
 		"RUN_DEADLINE_EXCEEDED", "EVENTS_MISSING", "REPLAY_INPUT_UNAVAILABLE",
-		"ENDPOINT_RESULT_UNKNOWN", "RUNTIME_SESSION_CONFLICT", "RUNTIME_SPOOL_CORRUPT":
+		"ENDPOINT_RESULT_UNKNOWN", "RUNTIME_SESSION_CONFLICT", "RUNTIME_SPOOL_CORRUPT", "JOIN_PENDING":
 		return true
 	default:
 		return false

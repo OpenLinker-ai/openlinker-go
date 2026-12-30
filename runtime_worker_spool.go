@@ -8,7 +8,7 @@ import (
 )
 
 func (node *RuntimeWorker) spoolLoop() {
-	ticker := time.NewTicker(time.Second)
+	ticker := time.NewTimer(time.Second)
 	defer ticker.Stop()
 	var retryTimer *time.Timer
 	var retryChannel <-chan time.Time
@@ -49,6 +49,7 @@ func (node *RuntimeWorker) spoolLoop() {
 			continue
 		}
 		retryAttempt = 0
+		ticker.Reset(node.nextSpoolDelay())
 	}
 }
 
@@ -108,7 +109,7 @@ func (node *RuntimeWorker) flushAttemptSpool(record AssignmentJournalRecord, per
 		}
 	}
 
-	if !permission.result {
+	if !permission.result || time.Now().Before(permission.joinAt) {
 		return nil
 	}
 	remainingEvents, err := node.store.PendingEvents(record.Identity.AttemptID)
@@ -140,6 +141,9 @@ func (node *RuntimeWorker) flushAttemptSpool(record AssignmentJournalRecord, per
 		ack, err = node.runtimeClient.FinalizeRuntimeResult(node.runtimeCtx, request)
 		if err == nil {
 			break
+		}
+		if runtimeErrorCode(err) == "JOIN_PENDING" {
+			return node.deferRuntimeJoin(record, result.ResultID, err)
 		}
 		ranges, missing := runtimeMissingEventRanges(err)
 		if !missing {

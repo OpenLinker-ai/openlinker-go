@@ -378,6 +378,9 @@ type RuntimeErrorBody struct {
 	Code                 string               `json:"code"`
 	Message              string               `json:"message"`
 	Retryable            bool                 `json:"retryable"`
+	ResultID             string               `json:"result_id,omitempty"`
+	RetryAfterMS         int64                `json:"retry_after_ms,omitempty"`
+	CheckBy              *time.Time           `json:"check_by,omitempty"`
 	MissingEventRanges   []RuntimeEventRange  `json:"missing_event_ranges,omitempty"`
 	CurrentRunStatus     RuntimeRunStatus     `json:"current_run_status,omitempty"`
 	CurrentDispatchState RuntimeDispatchState `json:"current_dispatch_state,omitempty"`

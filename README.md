@@ -180,6 +180,54 @@ argument binding before returning a decision. Missing support, cancellation,
 timeouts, or a lost attempt do not authorize a tool call. A question's answer
 does not grant approval. Never infer permission from fields in the Run input.
 
+## Isolated sessions and approved batches
+
+These capabilities are off by default. A managed host selects them in
+`RuntimeWorkerConfig.OptionalFeatures`. Core must return the matching features
+and supply a trusted declaration for the current Run, attempt and fence. The
+Worker rejects an unsupported protected assignment before confirmation and
+cancels its handler if a required feature disappears. Ordinary assignments and
+the existing single delegated call keep their original behavior.
+
+| Host role | Features to select |
+| --- | --- |
+| Isolated text session | `RuntimeFreshSessionFeature` |
+| Isolated text and files | Text session plus `RuntimeReadOnlyInputFeature` |
+| Batch parent | `RuntimeDelegatedRunReadFeature`, `RuntimeDelegationBatchFeature`, `RuntimeDelegationJoinPendingFeature` |
+| Read-only child | Batch features plus `RuntimeDelegationReadOnlyFeature` |
+| Both parent and child | Read-only child features plus `RuntimeDelegationParentFeature` |
+
+Use `RuntimeContext.FreshSession()` for the authorized turn, audience, history and
+ordered inputs. Keep root and isolation references out of prompts. Create a
+private session and call `ConfirmSessionStart(ctx, sessionSHA256, channel)`
+before inference. A text turn carries only `Input.message`. For materials,
+call `ReceiveReadOnlyInputs(ctx, receive)`. Its callback receives the attempt
+context, descriptor, byte offset and chunk. Save the chunk and its receipt
+durably before returning nil. The Worker verifies segment and file digests,
+acknowledges each durable range and checks final access. Consume the body at
+index zero and the files in order only after the entire call succeeds. Stop
+on any error. A lost read response cannot be replayed automatically.
+
+Route `IsDelegatedBatchChild()` assignments to an isolated read-only handler.
+Expose batch operations only when `CanDelegateBatch()` is true. Submit the
+approved ordered plan with `DelegateBatch` and keep the same request key and
+body when resuming. `GetDelegatedBatch` and `WaitDelegatedBatch` return the full
+snapshot and events after a cursor. Pass zero initially and use `NextSeq` on
+the next read. Waiting is bounded by 30 seconds and the live attempt.
+A positive wait can advance an approved slot. After Core admits the slot or
+reports a new reservation, the same live parent reuses the original request
+and fetches the authorized snapshot again from the caller's cursor. The
+Worker keeps the ordered input in memory only while that attempt may still
+need it. A read or a zero-duration wait never dispatches work. The
+Worker retains an early result on `JOIN_PENDING`, keeps its lease and rechecks
+the original result until Core resolves it. Never start a replacement Worker
+over the same store.
+
+If an execution request was sent and the host cannot verify that the remote
+execution ended, return `ErrRuntimeStopUnconfirmed` from the handler. The
+Worker reports `STOP_UNCONFIRMED` and withholds a stopped acknowledgement.
+Core owns authorization, accounting and the final outcome.
+
 ## Running Agents
 
 Start a run and read the result:
