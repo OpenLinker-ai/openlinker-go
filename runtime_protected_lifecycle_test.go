@@ -26,11 +26,11 @@ func TestRuntimeProtectedRetiredHeartbeatCannotReplaceReady(t *testing.T) {
 		old := client.readyPayload()
 		current := client.readyPayload()
 		current.AttachmentID = runtimeSDKTestUUID(81)
-		fresh := &runtimeProtection{features: []string{RuntimeFreshSessionFeature}}
+		fresh := &runtimeProtection{features: []string{RuntimeFreshSessionFeature}, nativeBinding: nativeTokenTest}
 		if narrowed {
-			old.Features = append(old.Features, RuntimeFreshSessionFeature)
+			old.Features = append(old.Features, RuntimeFreshSessionFeature, nativeMarkerTest, nativeTokenTest)
 		} else {
-			current.Features = append(current.Features, RuntimeFreshSessionFeature)
+			current.Features = append(current.Features, RuntimeFreshSessionFeature, nativeMarkerTest, nativeTokenTest)
 		}
 		node.setRuntimeReady(old)
 		ctx, cancel := context.WithCancel(t.Context())
@@ -128,7 +128,7 @@ func TestRuntimeProtectedLifecycleNarrowsAfterAttachment(t *testing.T) {
 }
 
 func TestRuntimeProtectedSessionRaces(t *testing.T) {
-	p := newOptionalWorkerSite(t, RuntimeTransportPull, RuntimeFreshSessionFeature, RuntimeReadOnlyInputFeature)
+	p := newOptionalWorkerSite(t, RuntimeTransportPull, RuntimeFreshSessionFeature, RuntimeReadOnlyInputFeature, nativeMarkerTest, nativeTokenTest)
 	content := [][]byte{[]byte("body"), []byte("file")}
 	p.configure = func(a *RuntimeRunAssignedPayload) { optionalFresh(a, content...) }
 	var receipts atomic.Int32

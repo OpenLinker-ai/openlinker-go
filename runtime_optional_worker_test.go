@@ -32,6 +32,8 @@ type optionalWorkerSite struct {
 	resumed       atomic.Int32
 	leases        atomic.Int32
 	heartbeats    atomic.Int32
+	acknowledged  atomic.Int32
+	nextFeatures  atomic.Pointer[[]string]
 	results       atomic.Int32
 	events        atomic.Int32
 	emitted       atomic.Bool
@@ -123,6 +125,9 @@ func (p *optionalWorkerSite) ready(hello RuntimeHelloPayload, attach bool) Runti
 		p.t.Error("worker hello lost its contract, features or identity")
 	}
 	negotiated := p.negotiated
+	if current := p.nextFeatures.Load(); current != nil {
+		negotiated = *current
+	}
 	if p.narrow.Load() {
 		negotiated = nil
 	}
@@ -177,6 +182,7 @@ func (p *optionalWorkerSite) reply(kind RuntimeMessageType, raw []byte) (Runtime
 	expiry := time.Now().Add(8 * time.Second).UTC()
 	switch kind {
 	case RuntimeAssignmentAck:
+		p.acknowledged.Add(1)
 		var ack RuntimeAssignmentAckPayload
 		decode(&ack)
 		if p.companion && ack.AttemptIdentity == p.ordinary().AttemptIdentity {

@@ -14,15 +14,17 @@ func TestRuntimeProtectedRoleNegotiation(t *testing.T) {
 			t.Run(string(mode)+"/"+scenario, func(t *testing.T) {
 				p := optionalJoinWorker(t, mode)
 				if scenario != "parent-only" {
-					p.offered = append(p.offered, RuntimeDelegationReadOnlyFeature)
+					p.offered = append(p.offered, RuntimeDelegationReadOnlyFeature, nativeMarkerTest, nativeTokenTest)
 					if scenario != "child-only" && scenario != "server-only" {
 						p.offered = append(p.offered, parent)
 					}
 					switch scenario {
 					case "dual", "server-only":
-						p.negotiated = append(p.negotiated, RuntimeDelegationReadOnlyFeature, parent)
+						p.negotiated = append(p.negotiated, RuntimeDelegationReadOnlyFeature, parent, nativeMarkerTest, nativeTokenTest)
 					case "lost-readonly":
 						p.negotiated = append(p.negotiated, parent)
+					case "child-only":
+						p.negotiated = append(p.negotiated, RuntimeDelegationReadOnlyFeature, nativeMarkerTest, nativeTokenTest)
 					default:
 						p.negotiated = append(p.negotiated, RuntimeDelegationReadOnlyFeature)
 					}

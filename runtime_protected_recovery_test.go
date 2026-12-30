@@ -12,11 +12,11 @@ func TestRuntimeProtectedCurrentHeartbeatNarrowsAndRetirementStaysClosed(t *test
 	node := newRuntimeWorkerForTest("", client, nil)
 	node.store = openRuntimeStoreForTest(t, t.TempDir())
 	ready := client.readyPayload()
-	ready.Features = append(ready.Features, RuntimeFreshSessionFeature)
+	ready.Features = append(ready.Features, RuntimeFreshSessionFeature, nativeMarkerTest, nativeTokenTest)
 	node.setRuntimeReady(ready)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	protection := &runtimeProtection{features: []string{RuntimeFreshSessionFeature}}
+	protection := &runtimeProtection{features: []string{RuntimeFreshSessionFeature}, nativeBinding: nativeTokenTest}
 	active := &activeRuntimeAttempt{protection: protection, ctx: ctx, cancel: cancel}
 	node.active = map[string]*activeRuntimeAttempt{testAttemptID: active}
 	client.heartbeatFn = func(context.Context, RuntimeHelloPayload) (*RuntimeReadyPayload, error) {

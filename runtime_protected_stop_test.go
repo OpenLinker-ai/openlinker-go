@@ -9,7 +9,7 @@ import (
 )
 
 func optionalChildSite(t *testing.T, mode RuntimeTransportMode) *optionalWorkerSite {
-	p := newOptionalWorkerSite(t, mode, RuntimeDelegatedRunReadFeature, RuntimeDelegationBatchFeature, RuntimeDelegationJoinPendingFeature, RuntimeDelegationReadOnlyFeature)
+	p := newOptionalWorkerSite(t, mode, RuntimeDelegatedRunReadFeature, RuntimeDelegationBatchFeature, RuntimeDelegationJoinPendingFeature, RuntimeDelegationReadOnlyFeature, nativeMarkerTest, nativeTokenTest)
 	p.configure = func(a *RuntimeRunAssignedPayload) {
 		optionalAuthority(a, "delegation_batch", map[string]any{"role": "child"})
 	}

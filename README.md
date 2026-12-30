@@ -191,11 +191,32 @@ the existing single delegated call keep their original behavior.
 
 | Host role | Features to select |
 | --- | --- |
-| Isolated text session | `RuntimeFreshSessionFeature` |
+| Isolated text session | `RuntimeFreshSessionFeature` and the native isolation pair |
 | Isolated text and files | Text session plus `RuntimeReadOnlyInputFeature` |
 | Batch parent | `RuntimeDelegatedRunReadFeature`, `RuntimeDelegationBatchFeature`, `RuntimeDelegationJoinPendingFeature` |
-| Read-only child | Batch features plus `RuntimeDelegationReadOnlyFeature` |
+| Read-only child | Batch features plus `RuntimeDelegationReadOnlyFeature` and the native isolation pair |
 | Both parent and child | Read-only child features plus `RuntimeDelegationParentFeature` |
+
+Only advertise isolated sessions or read-only children after the host has verified
+that its isolated execution preserves the Agent's native instructions. If it
+cannot establish this, leave those roles disabled. Include exactly one
+`RuntimeNativeIsolationFeature` and one `RuntimeNativeBindingPrefix + digest`
+for the entire Worker. Use a nonzero SHA-256 digest in lowercase hexadecimal
+from that verified configuration. Keep instructions, credentials and run data
+out of the feature list. The SDK checks the declaration and its match with Core.
+The host owns the native verification.
+
+`RuntimeNativeIsolationBinding(features)` returns the complete binding token
+and `true` for an unambiguous pair. Missing, malformed, repeated or conflicting
+declarations return an empty string and `false`. This helper checks only the
+pair. Core still authorizes each assignment.
+
+When upgrading, finish active protected attempts before switching Workers.
+The encrypted assignment record pins the negotiated token for the attempt.
+A missing or changed binding prevents resuming protected execution and sending
+its stored content. Retain the store for terminal acknowledgements and stop
+checks. A Worker with protected records requires a version that reads the
+optional `native_binding` field.
 
 Use `RuntimeContext.FreshSession()` for the authorized turn, audience, history and
 ordered inputs. Keep root and isolation references out of prompts. Create a

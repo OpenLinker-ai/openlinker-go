@@ -255,6 +255,9 @@ func (node *RuntimeWorker) handleClaimedAssignment(assigned *RuntimeRunAssignedP
 		AttemptDeadlineAt:    assigned.AttemptDeadlineAt,
 		RunDeadlineAt:        assigned.RunDeadlineAt,
 	}
+	if protection != nil {
+		payload.NativeBinding = protection.nativeBinding
+	}
 	if err := node.store.StoreAssignmentPayload(payload); err != nil {
 		return err
 	}
@@ -266,7 +269,7 @@ func (node *RuntimeWorker) handleClaimedAssignment(assigned *RuntimeRunAssignedP
 		record, _ = node.store.Assignment(localIdentity.AssignmentMessageID)
 	}
 	if record.State == AssignmentStateACKSent {
-		confirmed, err := node.ackAssignmentWithRetry(record.Identity)
+		confirmed, err := node.ackAssignmentWithRetry(record.Identity, protection)
 		if err != nil {
 			if runtimeErrorCode(err) == "STALE_LEASE" || runtimeErrorCode(err) == "LEASE_EXPIRED" {
 				_, _ = node.store.AdvanceAssignment(record.Identity.AssignmentMessageID, AssignmentStateRevoked)
@@ -291,7 +294,7 @@ func (node *RuntimeWorker) handleClaimedAssignment(assigned *RuntimeRunAssignedP
 		// A transport replacement can replay the exact durable offer. Re-ACK it
 		// so the new socket/pull request is not left outstanding, but never call
 		// the handler again for an Attempt that crossed the started boundary.
-		confirmed, err := node.ackAssignmentWithRetry(record.Identity)
+		confirmed, err := node.ackAssignmentWithRetry(record.Identity, protection)
 		if err != nil {
 			return err
 		}
@@ -307,15 +310,19 @@ func (node *RuntimeWorker) handleClaimedAssignment(assigned *RuntimeRunAssignedP
 	return nil
 }
 
-func (node *RuntimeWorker) ackAssignmentWithRetry(identity AttemptIdentity) (*RuntimeAssignmentConfirmedPayload, error) {
+func (node *RuntimeWorker) ackAssignmentWithRetry(identity AttemptIdentity, protection *runtimeProtection) (*RuntimeAssignmentConfirmedPayload, error) {
 	for attempt := 0; ; attempt++ {
-		confirmed, err := node.runtimeClient.AckRuntimeAssignment(node.runtimeCtx, RuntimeAssignmentAckPayload{
+		ctx, err := node.nativeSendContext(identity.AttemptID, protection, RuntimeActionContinueExecution)
+		if err != nil {
+			return nil, err
+		}
+		confirmed, err := node.runtimeClient.AckRuntimeAssignment(ctx, RuntimeAssignmentAckPayload{
 			AttemptIdentity: sdkAttemptIdentity(identity),
 		})
 		if err == nil {
 			return confirmed, nil
 		}
-		if runtimeErrorIsPermanent(err) || runtimeErrorCode(err) == "STALE_LEASE" || runtimeErrorCode(err) == "LEASE_EXPIRED" {
+		if errors.Is(err, ErrRuntimeFeatureUnavailable) || runtimeErrorIsPermanent(err) || runtimeErrorCode(err) == "STALE_LEASE" || runtimeErrorCode(err) == "LEASE_EXPIRED" {
 			return nil, err
 		}
 		if node.waitRetry(node.runtimeCtx, attempt) != nil {
@@ -480,6 +487,9 @@ func (node *RuntimeWorker) resumeDurableStateWithClient(parent context.Context, 
 			}
 			node.allowSpool(record.Identity.AttemptID, permission)
 		case RuntimeResumeResultAcked, RuntimeResumeRevoked:
+			node.stateMu.Lock()
+			delete(node.spoolAllowed, record.Identity.AttemptID)
+			node.stateMu.Unlock()
 			if reconnect {
 				if err := node.stopActiveAttemptForResume(parent, record.Identity.AttemptID); err != nil {
 					return err

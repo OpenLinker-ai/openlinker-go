@@ -161,7 +161,7 @@ func TestRuntimeFreshSessionAndSegmentedReception(t *testing.T) {
 	for _, mode := range []RuntimeTransportMode{RuntimeTransportPull, RuntimeTransportWebSocket} {
 		for _, scenario := range []string{"text", "files", "retry-receipt"} {
 			t.Run(string(mode)+"/"+scenario, func(t *testing.T) {
-				p := newOptionalWorkerSite(t, mode, RuntimeFreshSessionFeature)
+				p := newOptionalWorkerSite(t, mode, RuntimeFreshSessionFeature, nativeMarkerTest, nativeTokenTest)
 				var content [][]byte
 				if scenario != "text" {
 					p.offered = append(p.offered, RuntimeReadOnlyInputFeature)
@@ -273,7 +273,7 @@ func TestRuntimeFreshSessionAndSegmentedReception(t *testing.T) {
 func TestRuntimeFreshInputStopsOnUncertainty(t *testing.T) {
 	for _, scenario := range []string{"deny-start", "lost-read", "wrong-range", "wrong-ref", "wrong-index", "missing-index", "extra-field", "short", "number-array", "line-break", "wrong-segment-digest", "wrong-file-digest", "nul-body", "disk", "cancel", "wrong-ack", "ack-denied", "revoked", "deny-verify"} {
 		t.Run(scenario, func(t *testing.T) {
-			p := newOptionalWorkerSite(t, RuntimeTransportPull, RuntimeFreshSessionFeature, RuntimeReadOnlyInputFeature)
+			p := newOptionalWorkerSite(t, RuntimeTransportPull, RuntimeFreshSessionFeature, RuntimeReadOnlyInputFeature, nativeMarkerTest, nativeTokenTest)
 			content := [][]byte{[]byte("body"), []byte("file")}
 			if scenario == "nul-body" {
 				content[0] = []byte("bo\x00dy")

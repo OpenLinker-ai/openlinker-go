@@ -273,6 +273,10 @@ func (client *switchingRuntimeClient) begin(
 		}
 		client.mu.Unlock()
 	}
+	if permission, ok := ctx.Value(nativePermissionKey{}).(nativePermission); ok && !permission.current() {
+		done()
+		return nil, nil, nil, ErrRuntimeFeatureUnavailable
+	}
 	return active, ctx, done, nil
 }
 

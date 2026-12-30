@@ -28,9 +28,10 @@ var (
 )
 
 type runtimeProtection struct {
-	fresh    *RuntimeFreshSession
-	role     string
-	features []string
+	fresh         *RuntimeFreshSession
+	role          string
+	features      []string
+	nativeBinding string
 }
 
 type runtimeProtectionIdentity struct {
@@ -57,7 +58,7 @@ func validateRuntimeProtectionFeatures(features []string) error {
 	batch, join := has(RuntimeDelegationBatchFeature), has(RuntimeDelegationJoinPendingFeature)
 	if batch != join || batch && !has(RuntimeDelegatedRunReadFeature) ||
 		(has(RuntimeDelegationReadOnlyFeature) || has(RuntimeDelegationParentFeature)) && !batch ||
-		has(RuntimeReadOnlyInputFeature) && !has(RuntimeFreshSessionFeature) {
+		has(RuntimeReadOnlyInputFeature) && !has(RuntimeFreshSessionFeature) || !runtimeNativeConfiguration(features) {
 		return ErrRuntimeFeatureUnavailable
 	}
 	return nil
@@ -135,6 +136,13 @@ func runtimeProtectedAssignment(offer RuntimeRunAssignedPayload, features []stri
 	if binding.RunID != id.RunID || binding.AttemptID != id.AttemptID || binding.FencingToken != id.FencingToken {
 		return nil, ErrRuntimeProtocolMismatch
 	}
+	if fresh || protection.role == "child" {
+		token, ok := RuntimeNativeIsolationBinding(features)
+		if !ok {
+			return nil, ErrRuntimeFeatureUnavailable
+		}
+		protection.nativeBinding = token
+	}
 	if !hasRuntimeFeatures(features, protection.features) || !protection.permitted(ready) {
 		return nil, ErrRuntimeFeatureUnavailable
 	}
@@ -142,7 +150,14 @@ func runtimeProtectedAssignment(offer RuntimeRunAssignedPayload, features []stri
 }
 
 func (p *runtimeProtection) permitted(ready *RuntimeReadyPayload) bool {
-	return ready != nil && runtimeUUID(ready.AttachmentID) && hasRuntimeFeatures(ready.Features, p.features)
+	if ready == nil || !runtimeUUID(ready.AttachmentID) || !hasRuntimeFeatures(ready.Features, p.features) {
+		return false
+	}
+	if p.nativeBinding == "" {
+		return p.fresh == nil && p.role != "child"
+	}
+	token, ok := RuntimeNativeIsolationBinding(ready.Features)
+	return ok && token == p.nativeBinding
 }
 
 func (node *RuntimeWorker) setRuntimeReady(ready *RuntimeReadyPayload) {
@@ -179,6 +194,9 @@ func (node *RuntimeWorker) bindRuntimeProtection(attempt *activeRuntimeAttempt, 
 	ready := node.ready
 	node.stateMu.RUnlock()
 	protection, err := runtimeProtectedAssignment(offer, node.OptionalFeatures, ready)
+	if protection == nil && attempt.payload.NativeBinding != "" || protection != nil && protection.nativeBinding != attempt.payload.NativeBinding {
+		return nil, ErrRuntimeFeatureUnavailable
+	}
 	if err != nil || protection == nil {
 		return nil, err
 	}
@@ -215,6 +233,10 @@ func (node *RuntimeWorker) unconfirmedDurableStop(record AssignmentJournalRecord
 		return false
 	}
 	id := record.Identity.AttemptID
+	payload, err := node.store.AssignmentPayload(id)
+	if err != nil || payload.Identity != record.Identity {
+		return true
+	}
 	if record.ResultID != "" {
 		spool, err := node.store.PendingResult(id)
 		var result RuntimeRunResultPayload
@@ -227,12 +249,8 @@ func (node *RuntimeWorker) unconfirmedDurableStop(record AssignmentJournalRecord
 			return result.Error != nil && result.Error.ErrorCode == runtimeStopUnconfirmedCode
 		}
 	}
-	payload, err := node.store.AssignmentPayload(id)
-	if err != nil {
-		return record.ResultID != "" || !errors.Is(err, ErrSpoolRecordNotFound)
-	}
 	var metadata map[string]json.RawMessage
-	if payload.Identity != record.Identity || json.Unmarshal(payload.Metadata, &metadata) != nil {
+	if json.Unmarshal(payload.Metadata, &metadata) != nil {
 		return true
 	}
 	raw, ok := metadata[runtimeAuthorityMetadataKey]

@@ -11,7 +11,7 @@ import (
 func TestRuntimeProtectedSessionsEnforceReceipts(t *testing.T) {
 	for _, kind := range []string{"text", "files"} {
 		t.Run(kind, func(t *testing.T) {
-			p := newOptionalWorkerSite(t, RuntimeTransportPull, RuntimeFreshSessionFeature, RuntimeReadOnlyInputFeature)
+			p := newOptionalWorkerSite(t, RuntimeTransportPull, RuntimeFreshSessionFeature, RuntimeReadOnlyInputFeature, nativeMarkerTest, nativeTokenTest)
 			var inputs [][]byte
 			if kind == "files" {
 				inputs = [][]byte{[]byte("body"), []byte("file")}
@@ -43,7 +43,7 @@ func TestRuntimeProtectedSessionsEnforceReceipts(t *testing.T) {
 func TestRuntimeProtectedMultiCapabilityWorker(t *testing.T) {
 	for _, kind := range []string{"text", "child", "parent"} {
 		t.Run(kind, func(t *testing.T) {
-			p := newOptionalWorkerSite(t, RuntimeTransportPull, RuntimeFreshSessionFeature, RuntimeInteractionFeature, RuntimeQuestionFeature, RuntimeDelegatedRunReadFeature, RuntimeDelegationBatchFeature, RuntimeDelegationJoinPendingFeature, RuntimeDelegationReadOnlyFeature, RuntimeDelegationParentFeature)
+			p := newOptionalWorkerSite(t, RuntimeTransportPull, RuntimeFreshSessionFeature, RuntimeInteractionFeature, RuntimeQuestionFeature, RuntimeDelegatedRunReadFeature, RuntimeDelegationBatchFeature, RuntimeDelegationJoinPendingFeature, RuntimeDelegationReadOnlyFeature, RuntimeDelegationParentFeature, nativeMarkerTest, nativeTokenTest)
 			optionalSessionExchange(p, nil, "text", new(atomic.Int32))
 			p.configure = func(a *RuntimeRunAssignedPayload) {
 				if kind == "text" {

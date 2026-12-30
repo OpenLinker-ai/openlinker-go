@@ -21,6 +21,8 @@ func TestRuntimeOptionalCapabilityPairs(t *testing.T) {
 		{batch}, {pending}, {batch, pending}, {pending, RuntimeDelegatedRunReadFeature},
 		{"delegation_parent.v1"}, {"delegation_parent.v1", batch, pending},
 		{batch, RuntimeDelegatedRunReadFeature}, {readonly}, {inputs}, {inputs, batch, pending, RuntimeDelegatedRunReadFeature},
+		{readonly, batch, pending, RuntimeDelegatedRunReadFeature}, {fresh}, {fresh, inputs},
+		{"delegation_parent.v1", readonly, batch, pending, RuntimeDelegatedRunReadFeature},
 	} {
 		if _, err := normalizeRuntimeOptionalFeatures(features); err == nil {
 			t.Errorf("accepted incomplete capabilities %q", features)
@@ -28,8 +30,9 @@ func TestRuntimeOptionalCapabilityPairs(t *testing.T) {
 	}
 	for _, features := range [][]string{
 		nil, {RuntimeDelegatedRunReadFeature}, {batch, pending, RuntimeDelegatedRunReadFeature},
-		{readonly, batch, pending, RuntimeDelegatedRunReadFeature}, {fresh}, {fresh, inputs},
-		{"delegation_parent.v1", readonly, batch, pending, RuntimeDelegatedRunReadFeature},
+		{readonly, batch, pending, RuntimeDelegatedRunReadFeature, nativeMarkerTest, nativeTokenTest},
+		{fresh, nativeMarkerTest, nativeTokenTest}, {fresh, inputs, nativeMarkerTest, nativeTokenTest},
+		{"delegation_parent.v1", readonly, batch, pending, RuntimeDelegatedRunReadFeature, nativeMarkerTest, nativeTokenTest},
 	} {
 		if _, err := normalizeRuntimeOptionalFeatures(features); err != nil {
 			t.Errorf("complete or legacy capabilities %q rejected: %v", features, err)

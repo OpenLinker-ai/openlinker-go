@@ -29,7 +29,7 @@ func optionalFresh(a *RuntimeRunAssignedPayload, content ...[]byte) {
 
 func TestRuntimeProtectedAssignmentBinding(t *testing.T) {
 	features := []string{RuntimeFreshSessionFeature, RuntimeReadOnlyInputFeature, RuntimeDelegatedRunReadFeature,
-		RuntimeDelegationBatchFeature, RuntimeDelegationJoinPendingFeature, RuntimeDelegationReadOnlyFeature, "delegation_parent.v1"}
+		RuntimeDelegationBatchFeature, RuntimeDelegationJoinPendingFeature, RuntimeDelegationReadOnlyFeature, "delegation_parent.v1", nativeMarkerTest, nativeTokenTest}
 	for _, kind := range []string{"text", "files", "parent", "child"} {
 		t.Run(kind, func(t *testing.T) {
 			bind := func() (*RuntimeRunAssignedPayload, map[string]any, map[string]any) {
@@ -58,6 +58,8 @@ func TestRuntimeProtectedAssignmentBinding(t *testing.T) {
 			for _, endpoint := range []string{"sdk", "core"} {
 				for _, absent := range features {
 					required := map[string]bool{}
+					required[nativeMarkerTest] = kind != "parent"
+					required[nativeTokenTest] = kind != "parent"
 					switch kind {
 					case "text":
 						required[RuntimeFreshSessionFeature] = true
@@ -222,7 +224,7 @@ func TestRuntimeProtectedLegacyAndChildAccess(t *testing.T) {
 		t.Run(kind, func(t *testing.T) {
 			features := []string{RuntimeDelegatedRunReadFeature}
 			if kind != "legacy" {
-				features = append(features, RuntimeDelegationBatchFeature, RuntimeDelegationJoinPendingFeature, RuntimeDelegationReadOnlyFeature)
+				features = append(features, RuntimeDelegationBatchFeature, RuntimeDelegationJoinPendingFeature, RuntimeDelegationReadOnlyFeature, nativeMarkerTest, nativeTokenTest)
 			}
 			p := newOptionalWorkerSite(t, RuntimeTransportPull, features...)
 			if kind == "old-core" {

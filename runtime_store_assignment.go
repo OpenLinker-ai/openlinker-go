@@ -23,6 +23,7 @@ type DurableAssignmentPayload struct {
 	Identity             AttemptIdentity `json:"identity"`
 	Input                json.RawMessage `json:"input"`
 	Metadata             json.RawMessage `json:"metadata"`
+	NativeBinding        string          `json:"native_binding,omitempty"`
 	NodeEnvelope         string          `json:"node_envelope"`
 	AgentInvocationToken string          `json:"agent_invocation_token"`
 	OfferExpiresAt       time.Time       `json:"offer_expires_at"`
@@ -183,6 +184,7 @@ func (store *FileRuntimeStore) assignmentPayloadPath(attemptID, assignmentMessag
 
 func validateAssignmentPayload(payload DurableAssignmentPayload) error {
 	if payload.Version != assignmentPayloadVersion || payload.Identity.validate() != nil ||
+		payload.NativeBinding != "" && !validNativeBinding(payload.NativeBinding) ||
 		!json.Valid(payload.Input) || !json.Valid(payload.Metadata) ||
 		len(payload.Input)+len(payload.Metadata) > spoolPayloadMax ||
 		!strings.HasPrefix(payload.NodeEnvelope, "ol_ctx_v2.") || len(payload.NodeEnvelope) > 8192 ||

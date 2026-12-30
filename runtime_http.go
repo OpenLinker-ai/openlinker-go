@@ -474,7 +474,8 @@ func validateRuntimeHello(value RuntimeHelloPayload) error {
 	if !runtimeUUID(value.NodeID) || !runtimeUUID(value.AgentID) || !runtimeUUID(value.RuntimeSessionID) ||
 		!runtimeText(value.WorkerID, 200) || value.SessionEpoch < 1 || !runtimeText(value.NodeVersion, 100) ||
 		value.Capacity < 0 || value.Capacity > RuntimeMaxNodeCapacity ||
-		value.ContractDigest != RuntimeContractDigest || !hasRuntimeFeatures(value.Features, RuntimeRequiredFeatures()) {
+		value.ContractDigest != RuntimeContractDigest || !hasRuntimeFeatures(value.Features, RuntimeRequiredFeatures()) ||
+		validateRuntimeProtectionFeatures(value.Features) != nil {
 		return errors.New("openlinker: invalid runtime hello")
 	}
 	return nil

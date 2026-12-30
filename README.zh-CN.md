@@ -182,11 +182,26 @@ Core 单独返回 `CanRun`。通过协作授权运行私有 Agent 还需同时�
 
 | 宿主角色 | 声明的能力 |
 | --- | --- |
-| 隔离文本会话 | `RuntimeFreshSessionFeature` |
+| 隔离文本会话 | `RuntimeFreshSessionFeature` 和原生隔离声明 |
 | 隔离文本与文件 | 在文本会话基础上增加 `RuntimeReadOnlyInputFeature` |
 | 批次父任务 | `RuntimeDelegatedRunReadFeature`、`RuntimeDelegationBatchFeature`、`RuntimeDelegationJoinPendingFeature` |
-| 只读子任务 | 在批次基础上增加 `RuntimeDelegationReadOnlyFeature` |
+| 只读子任务 | 在批次基础上增加 `RuntimeDelegationReadOnlyFeature` 和原生隔离声明 |
 | 同时支持父任务和子任务 | 在只读子任务基础上增加 `RuntimeDelegationParentFeature` |
+
+宿主必须核实隔离执行仍保留 Agent 的原生指令。无法核实时，保持隔离会话和只读子任务关闭。
+启用任一角色时，整个 Worker 只声明一次 `RuntimeNativeIsolationFeature` 和一次
+`RuntimeNativeBindingPrefix + digest`。摘要取自已核实的配置，使用非全零的 64 位小写
+十六进制 SHA-256。特性列表不得携带指令、凭据或运行数据。宿主负责核实原生执行条件，
+SDK 校验声明及 Core 返回的一致性。
+
+`RuntimeNativeIsolationBinding(features)` 在声明唯一且有效时返回完整绑定串和
+`true`，缺失、畸形、重复或冲突时返回空串和 `false`。该函数只校验两项声明，
+每次分配仍须由 Core 授权。
+
+升级时先结束运行中的受保护尝试，再切换 Worker。加密分配记录会保存本次协商的绑定。
+旧记录缺少绑定或再次连接时绑定改变，均不能续跑受保护尝试或补发其存储的内容。
+保留原存储以便核对终态和停止情况。仍有受保护记录时，Worker 需要支持读取可选的
+`native_binding` 字段。
 
 通过 `RuntimeContext.FreshSession()` 取得本轮获准的受众、历史和有序输入。根和隔离引用
 不能放入提示词。建立独立的私有会话后，先调用
