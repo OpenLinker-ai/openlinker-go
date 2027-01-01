@@ -305,6 +305,33 @@ func (node *RuntimeWorker) runtimeProbePolicy() (time.Duration, time.Duration) {
 	return interval, timeout
 }
 
+func (node *RuntimeWorker) webSocketProbeDelay(failures int) time.Duration {
+	ceiling := runtimeWebSocketProbeBackoffMaximum
+	interval, _ := node.runtimeProbePolicy()
+	if interval > 0 {
+		if interval >= ceiling {
+			return interval
+		}
+		return doubledProbeDelay(interval, failures, ceiling)
+	}
+	base, _ := node.runtimeRetryPolicy()
+	delay := doubledProbeDelay(base, failures, ceiling)
+	if node.jitter != nil {
+		delay = node.jitter(delay)
+	} else {
+		delay = jitterDuration(delay)
+	}
+	return min(delay, ceiling)
+}
+
+func doubledProbeDelay(base time.Duration, failures int, ceiling time.Duration) time.Duration {
+	delay := base
+	for attempt := 0; attempt < failures && delay < ceiling; attempt++ {
+		delay *= 2
+	}
+	return min(delay, ceiling)
+}
+
 func (node *RuntimeWorker) orderedRuntimeTransports() []RuntimeTransportMode {
 	if RuntimeTransportMode(node.Transport) != RuntimeTransportAuto {
 		return []RuntimeTransportMode{RuntimeTransportMode(node.Transport)}

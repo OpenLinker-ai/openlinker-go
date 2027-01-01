@@ -64,9 +64,13 @@ func (node *RuntimeWorker) startRuntimeTransportLocked(parent context.Context, r
 			return node.activatePullWithRetry(parent, reconnect, epoch, reason)
 		}
 		epoch := begin(RuntimeTransportConnectingWS, "runtime_policy_recovery")
-		connection, ready, err := node.dialWebSocketOnce(parent, reason)
-		if err == nil && reconnect {
-			err = node.resumeRuntimeAttachment(parent, connection, ready)
+		var connection RuntimeDuplexClient
+		var ready *RuntimeReadyPayload
+		var err error
+		if reconnect {
+			connection, ready, err = node.dialAndResumeWebSocket(parent, reason, node.autoAllowsPullFallback())
+		} else {
+			connection, ready, err = node.dialWebSocketOnce(parent, reason)
 		}
 		if err == nil {
 			if err = node.publishRuntimeTransport(epoch, RuntimeTransportWebSocket, connection); err != nil {
@@ -116,6 +120,7 @@ func (node *RuntimeWorker) transportSupervisorLoop(ctx context.Context) {
 				node.reportFatal(errors.New("active WebSocket transport has no disconnect signal"))
 				return
 			}
+			watchedSince := time.Now()
 			select {
 			case <-ctx.Done():
 				return
@@ -135,10 +140,13 @@ func (node *RuntimeWorker) transportSupervisorLoop(ctx context.Context) {
 				continue
 			}
 			var err error
-			if RuntimeTransportMode(node.Transport) == RuntimeTransportWebSocket || !node.autoAllowsPullFallback() {
+			switch {
+			case RuntimeTransportMode(node.Transport) == RuntimeTransportWebSocket || !node.autoAllowsPullFallback():
 				err = node.reconnectWebSocket(ctx, policyRevision)
-			} else {
+			case time.Since(watchedSince) < node.webSocketRedialUptime():
 				err = node.switchToPull(ctx, policyRevision)
+			default:
+				err = node.reconnectWebSocketOrSwitchToPull(ctx, policyRevision)
 			}
 			if runtimePolicyRecoverySignal(err) {
 				_, err = node.recoverRuntimePolicy(ctx, policyRevision)
@@ -156,17 +164,13 @@ func (node *RuntimeWorker) transportSupervisorLoop(ctx context.Context) {
 				}
 				continue
 			}
-			delay, probeTimeout := node.runtimeProbePolicy()
-			if delay <= 0 {
-				delay = node.retryDelay(probeAttempt)
-				if node.jitter != nil {
-					delay = node.jitter(delay)
-				} else {
-					delay = jitterDuration(delay)
+			_, probeTimeout := node.runtimeProbePolicy()
+			delay := node.webSocketProbeDelay(probeAttempt)
+			if !node.waitForWebSocketProbe(ctx, delay, policyRevision) {
+				if ctx.Err() != nil {
+					return
 				}
-			}
-			if sleepContext(ctx, delay) != nil {
-				return
+				continue
 			}
 			if !node.setRuntimeTransportStateIfPolicyCurrent(policyRevision, RuntimeTransportProbingWS) {
 				continue
@@ -176,6 +180,7 @@ func (node *RuntimeWorker) transportSupervisorLoop(ctx context.Context) {
 			err := node.runtimeDialer.ProbeRuntimeWebSocket(probeCtx)
 			cancel()
 			if err != nil {
+				node.logRuntimeRetry("WebSocket probe", err)
 				if !node.setRuntimeTransportStateIfPolicyCurrent(policyRevision, RuntimeTransportPullActive) {
 					continue
 				}
@@ -288,6 +293,46 @@ func (node *RuntimeWorker) switchToPull(ctx context.Context, observedRevision ui
 	return nil
 }
 
+func (node *RuntimeWorker) reconnectWebSocketOrSwitchToPull(ctx context.Context, observedRevision uint64) error {
+	locked, err := node.lockRuntimeTransportTransitionAtPolicyRevision(observedRevision)
+	if err != nil || !locked {
+		return err
+	}
+	defer node.transportTransitionMu.Unlock()
+	epoch, _, previous := node.transport.beginTransition(RuntimeTransportConnectingWS)
+	node.closeTransport(previous, "websocket_reconnect")
+	connection, _, err := node.dialAndResumeWebSocket(ctx, node.runtimeFallbackReason(runtimeFallbackSameTransportReconnect), true)
+	if err == nil {
+		if err = node.publishRuntimeTransport(epoch, RuntimeTransportWebSocket, connection); err != nil {
+			return err
+		}
+		node.signalSpool()
+		node.logf("runtime transport active: ws")
+		return nil
+	}
+	if connection != nil {
+		node.closeTransport(connection, "websocket_reconnect_failed")
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if runtimePolicyRecoverySignal(err) {
+		return err
+	}
+	node.logRuntimeRetry("WebSocket reconnect", err)
+	node.transport.setState(RuntimeTransportSwitchingPull)
+	_, err = node.attachPullWithRetry(ctx, true, node.runtimeFallbackReason(runtimeFallbackWebSocketToLongPoll))
+	if err != nil {
+		return err
+	}
+	if err = node.publishRuntimeTransport(epoch, RuntimeTransportPull, node.transport.callRuntimeClient()); err != nil {
+		return err
+	}
+	node.signalSpool()
+	node.logf("runtime transport active: pull")
+	return nil
+}
+
 func (node *RuntimeWorker) switchToWebSocket(ctx context.Context, observedRevision uint64) error {
 	locked, err := node.lockRuntimeTransportTransitionAtPolicyRevision(observedRevision)
 	if err != nil || !locked {
@@ -296,10 +341,7 @@ func (node *RuntimeWorker) switchToWebSocket(ctx context.Context, observedRevisi
 	defer node.transportTransitionMu.Unlock()
 	epoch, _, previous := node.transport.beginTransition(RuntimeTransportSwitchingWS)
 	node.closeTransport(previous, "transport_switch_to_ws")
-	connection, ready, err := node.dialWebSocketOnce(ctx, node.runtimeFallbackReason(runtimeFallbackLongPollToWebSocket))
-	if err == nil {
-		err = node.resumeRuntimeAttachment(ctx, connection, ready)
-	}
+	connection, _, err := node.dialAndResumeWebSocket(ctx, node.runtimeFallbackReason(runtimeFallbackLongPollToWebSocket), true)
 	if err == nil {
 		if err = node.publishRuntimeTransport(epoch, RuntimeTransportWebSocket, connection); err != nil {
 			return err
@@ -383,9 +425,13 @@ func (node *RuntimeWorker) attachPullWithRetry(parent context.Context, reconnect
 
 func (node *RuntimeWorker) activateWebSocketWithRetry(parent context.Context, reconnect bool, epoch uint64, reason runtimeFallbackReason) (*RuntimeReadyPayload, error) {
 	for attempt := 0; ; attempt++ {
-		connection, ready, err := node.dialWebSocketOnce(parent, reason)
-		if err == nil && reconnect {
-			err = node.resumeRuntimeAttachment(parent, connection, ready)
+		var connection RuntimeDuplexClient
+		var ready *RuntimeReadyPayload
+		var err error
+		if reconnect {
+			connection, ready, err = node.dialAndResumeWebSocket(parent, reason, false)
+		} else {
+			connection, ready, err = node.dialWebSocketOnce(parent, reason)
 		}
 		if err == nil {
 			if err = node.publishRuntimeTransport(epoch, RuntimeTransportWebSocket, connection); err != nil {
@@ -450,4 +496,70 @@ func (node *RuntimeWorker) publishRuntimeTransport(epoch uint64, kind RuntimeTra
 	}
 	node.closeTransport(client, "transport_transition_superseded")
 	return errRuntimeTransportTransitionSuperseded
+}
+
+func (node *RuntimeWorker) waitForWebSocketProbe(ctx context.Context, delay time.Duration, observedRevision uint64) bool {
+	deadline := time.Now().Add(delay)
+	for {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return true
+		}
+		if sleepContext(ctx, min(remaining, runtimeWebSocketProbeWaitCheck)) != nil {
+			return false
+		}
+		revision, kind, _, _ := node.runtimePolicyTransportSnapshot()
+		if revision != observedRevision || kind != RuntimeTransportPull {
+			return false
+		}
+	}
+}
+
+func (node *RuntimeWorker) webSocketResumeBudget() time.Duration {
+	if node.webSocketResumeRetryBudget > 0 {
+		return node.webSocketResumeRetryBudget
+	}
+	return runtimeWebSocketResumeRetryBudget
+}
+
+func (node *RuntimeWorker) webSocketRedialUptime() time.Duration {
+	if node.webSocketRedialMinimumUptime > 0 {
+		return node.webSocketRedialMinimumUptime
+	}
+	return runtimeWebSocketRedialMinimumUptime
+}
+
+func (node *RuntimeWorker) dialAndResumeWebSocket(ctx context.Context, reason runtimeFallbackReason, pullFallback bool) (RuntimeDuplexClient, *RuntimeReadyPayload, error) {
+	connection, ready, err := node.dialWebSocketOnce(ctx, reason)
+	if err != nil {
+		return connection, nil, err
+	}
+	node.setRuntimeReady(ready)
+	retryBudget := time.Duration(0)
+	if pullFallback {
+		retryBudget = node.webSocketResumeBudget()
+	}
+	if err = node.resumeDurableStateWithin(ctx, connection, true, retryBudget); err != nil {
+		return connection, ready, err
+	}
+	if err = runtimeDuplexClosedError(connection); err != nil {
+		return connection, ready, err
+	}
+	return connection, ready, nil
+}
+
+func runtimeDuplexClosedError(client RuntimeClient) error {
+	connection, ok := client.(RuntimeDuplexClient)
+	if !ok {
+		return nil
+	}
+	select {
+	case <-connection.Done():
+	default:
+		return nil
+	}
+	if err := connection.Err(); err != nil {
+		return err
+	}
+	return errors.New("runtime WebSocket closed before activation")
 }
