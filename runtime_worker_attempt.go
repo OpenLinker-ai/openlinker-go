@@ -24,8 +24,12 @@ type activeRuntimeAttempt struct {
 	renewDone   chan struct{}
 	retireOnce  sync.Once
 
-	canceled atomic.Bool
-	finished atomic.Bool
+	canceled            atomic.Bool
+	finished            atomic.Bool
+	interactionConflict atomic.Bool
+	lostProtection      atomic.Bool
+	stopUnconfirmed     atomic.Bool
+	protection          *runtimeProtection
 
 	leaseMu        sync.RWMutex
 	leaseExpiresAt time.Time
@@ -76,10 +80,12 @@ func (node *RuntimeWorker) startConfirmedAttempt(record AssignmentJournalRecord,
 	// shutdown sets draining under the same lock before waiting. Adding here
 	// guarantees no execution can be added after shutdown begins its Wait.
 	node.executions.Add(1)
+	node.loops.Add(1)
 	node.stateMu.Unlock()
 
 	if _, err := node.store.AdvanceAssignment(record.Identity.AssignmentMessageID, AssignmentStateStarted); err != nil {
 		node.retireActiveAttempt(attempt)
+		node.loops.Done()
 		node.executions.Done()
 		return err
 	}
@@ -101,7 +107,10 @@ func runtimeAttemptContext(parent context.Context, payload DurableAssignmentPayl
 func (node *RuntimeWorker) executeAttempt(attempt *activeRuntimeAttempt) {
 	defer node.executions.Done()
 	defer close(attempt.done)
-	go node.renewAttemptLease(attempt)
+	go func() {
+		defer node.loops.Done()
+		node.renewAttemptLease(attempt)
+	}()
 
 	input := RuntimeJSONMap{}
 	if err := json.Unmarshal(attempt.payload.Input, &input); err != nil {
@@ -110,7 +119,7 @@ func (node *RuntimeWorker) executeAttempt(attempt *activeRuntimeAttempt) {
 	}
 	metadata := RuntimeJSONMap{}
 	if string(attempt.payload.Metadata) != "null" {
-		if err := json.Unmarshal(attempt.payload.Metadata, &metadata); err != nil {
+		if err := runtimeDecodeAssignmentMetadata(attempt.payload.Metadata, &metadata); err != nil {
 			node.persistAttemptFailure(attempt, time.Now(), "ASSIGNMENT_METADATA_INVALID", "assignment metadata could not be decoded")
 			return
 		}
@@ -124,6 +133,19 @@ func (node *RuntimeWorker) executeAttempt(attempt *activeRuntimeAttempt) {
 	node.stateMu.RLock()
 	ready := node.ready
 	node.stateMu.RUnlock()
+	protection, err := node.bindRuntimeProtection(attempt, input, metadata)
+	if err != nil {
+		node.persistAttemptFailure(attempt, startedAt, "RUNTIME_REQUIRED_FEATURE_MISSING", "protected assignment is unavailable")
+		return
+	}
+	var policy RuntimeInteractionPolicy
+	if protection == nil {
+		policy, err = readInteractionPolicy(metadata, sdkAttemptIdentity(attempt.identity), node.OptionalFeatures)
+		if err != nil {
+			node.persistAttemptFailure(attempt, startedAt, "ASSIGNMENT_POLICY_INVALID", "assignment interaction policy is invalid")
+			return
+		}
+	}
 	authority, err := runtimeAuthorityFromMetadata(metadata, runtimeIdentity, ready)
 	if err != nil {
 		node.persistAttemptFailure(
@@ -135,7 +157,9 @@ func (node *RuntimeWorker) executeAttempt(attempt *activeRuntimeAttempt) {
 		return
 	}
 	handlerCtx, stopHandler := context.WithCancel(attempt.ctx)
+	restricted := protection != nil && protection.role != "parent"
 	runCtx := RuntimeContext{
+		interactionPolicy: policy,
 		RunID:             attempt.identity.RunID,
 		AgentID:           attempt.identity.AgentID,
 		AttemptIdentity:   sdkAttemptIdentity(attempt.identity),
@@ -145,7 +169,21 @@ func (node *RuntimeWorker) executeAttempt(attempt *activeRuntimeAttempt) {
 		Input:             input,
 		Metadata:          metadata,
 	}
-	if len(node.ExtensionRoutes) != 0 {
+	if protection != nil {
+		runCtx.protected = &runtimeProtectedCall{worker: node, attempt: attempt, handler: handlerCtx, protection: protection}
+	}
+	if policy.CanWait {
+		runCtx.requestInteraction = func(ctx context.Context, request RuntimeInteractionRequest) (RuntimeInteractionResult, error) {
+			if handlerCtx.Err() != nil || ctx == nil || attempt.finished.Load() {
+				return RuntimeInteractionResult{}, ErrRuntimeInteractionUnavailable
+			}
+			requestCtx, cancel := context.WithCancel(ctx)
+			stop := context.AfterFunc(handlerCtx, cancel)
+			defer func() { stop(); cancel() }()
+			return node.requestInteraction(requestCtx, attempt, policy, request)
+		}
+	}
+	if len(node.ExtensionRoutes) != 0 && !restricted {
 		runCtx.Extensions = &RuntimeExtensions{
 			commands: attempt.extensions,
 		}
@@ -184,9 +222,13 @@ func (node *RuntimeWorker) executeAttempt(attempt *activeRuntimeAttempt) {
 	if runCtx.Extensions != nil {
 		runCtx.Extensions.publish = publishExtension
 	}
+	protectedCall := runCtx.protected
 	runCtx.emit = func(eventType string, payload any) error {
 		if attempt.finished.Load() || attempt.canceled.Load() {
 			return context.Canceled
+		}
+		if protectedCall != nil && (!protectedCall.evidenceComplete() || protectedCall.attachment() == "") {
+			return ErrRuntimeAttemptUnavailable
 		}
 		if err := node.persistRuntimeEvent(attempt, eventType, payload); err != nil {
 			if durableRuntimeErrorIsFatal(err) {
@@ -197,12 +239,15 @@ func (node *RuntimeWorker) executeAttempt(attempt *activeRuntimeAttempt) {
 		node.signalSpool()
 		return nil
 	}
-	if _, ok := node.runtimeClient.(runtimeDelegatedRunClient); ok && runtimeDelegationReadAdvertised(attempt.payload.AgentInvocationToken) {
+	if _, ok := node.runtimeClient.(runtimeDelegatedRunClient); ok && !restricted && runtimeDelegationReadAdvertised(attempt.payload.AgentInvocationToken) {
 		runCtx.readDelegatedRun = func(ctx context.Context, runID string) (*RuntimeDelegatedRun, error) {
 			return node.readDelegatedRunForAttempt(ctx, attempt, runID)
 		}
 	}
 	runCtx.callAgent = func(ctx context.Context, targetAgentID string, input any, options RuntimeCallOptions) (any, error) {
+		if restricted {
+			return nil, ErrRuntimeFeatureUnavailable
+		}
 		if attempt.finished.Load() || attempt.canceled.Load() || handlerCtx.Err() != nil {
 			return nil, context.Canceled
 		}
@@ -223,14 +268,24 @@ func (node *RuntimeWorker) executeAttempt(attempt *activeRuntimeAttempt) {
 		defer func() {
 			attempt.finished.Store(true)
 			stopHandler()
+			if runCtx.protected != nil {
+				runCtx.protected.progress.close()
+			}
 		}()
 		defer func() {
 			if recovered := recover(); recovered != nil {
+				if protection != nil {
+					attempt.stopUnconfirmed.Store(true)
+				}
 				result.Status = "failed"
 				result.Error = &RuntimeHandlerError{Code: "HANDLER_PANIC", Message: "runtime handler panicked"}
 			}
 		}()
 		raw, err := node.Handler.Handle(handlerCtx, runCtx)
+		if errors.Is(err, ErrRuntimeStopUnconfirmed) || raw.Error != nil && raw.Error.Code == runtimeStopUnconfirmedCode {
+			attempt.stopUnconfirmed.Store(true)
+			return
+		}
 		if err != nil {
 			result.Status = "failed"
 			result.Error = normalizeHandlerError(err)
@@ -244,6 +299,22 @@ func (node *RuntimeWorker) executeAttempt(attempt *activeRuntimeAttempt) {
 	}()
 
 	if attempt.canceled.Load() {
+		return
+	}
+	if attempt.stopUnconfirmed.Load() {
+		node.persistAttemptFailure(attempt, startedAt, runtimeStopUnconfirmedCode, "remote execution stop is unconfirmed")
+		return
+	}
+	if attempt.lostProtection.Load() {
+		node.persistAttemptFailure(attempt, startedAt, "RUNTIME_REQUIRED_FEATURE_MISSING", "protected assignment is no longer available")
+		return
+	}
+	if protectedCall != nil && !protectedCall.evidenceComplete() {
+		node.persistAttemptFailure(attempt, startedAt, "RUNTIME_SESSION_UNCONFIRMED", "isolated session or read-only input remains unconfirmed")
+		return
+	}
+	if attempt.interactionConflict.Load() {
+		node.persistAttemptFailure(attempt, startedAt, "INTERACTION_CONFLICT", "interaction identity conflict")
 		return
 	}
 	if errors.Is(attempt.ctx.Err(), context.DeadlineExceeded) {
@@ -273,7 +344,7 @@ func (node *RuntimeWorker) executeAttempt(attempt *activeRuntimeAttempt) {
 }
 
 func (node *RuntimeWorker) persistRuntimeEvent(attempt *activeRuntimeAttempt, eventType string, payload any) error {
-	if !runtimeEventTypePattern.MatchString(eventType) || eventType == "run.completed" || eventType == "run.failed" || eventType == "run.canceled" || eventType == "run.stream.gap" {
+	if !runtimeEventTypePattern.MatchString(eventType) || eventType == "run.completed" || eventType == "run.failed" || eventType == "run.canceled" || eventType == "run.stream.gap" || eventType == "run.interaction.waiting" {
 		return errors.New("invalid or Core-owned runtime Event type")
 	}
 	payloadMap, err := runtimeObject(payload)

@@ -417,6 +417,15 @@ func parseRuntimeError(response *http.Response) error {
 	if int64(len(raw)) > RuntimeMaxMessageBytes || len(bytes.TrimSpace(raw)) == 0 {
 		return errors.New("openlinker: runtime error response is empty or too large")
 	}
+	status := response.StatusCode
+	if status >= 400 && status < 600 {
+		media, _, _ := strings.Cut(response.Header.Get("Content-Type"), ";")
+		media = strings.ToLower(strings.TrimSpace(media))
+		body := bytes.TrimSpace(raw)
+		if !strings.HasSuffix(media, "/json") && !strings.HasSuffix(media, "+json") && !bytes.ContainsAny(body[:1], "{[\"") && !json.Valid(body) {
+			return &Error{StatusCode: status, Message: http.StatusText(status), RetryAfter: retryAfter(response.Header)}
+		}
+	}
 	var envelope RuntimeErrorEnvelope
 	if err := decodeRuntimeResponse(bytes.NewReader(raw), &envelope); err != nil {
 		return fmt.Errorf("openlinker: decode runtime error response: %w", err)
@@ -443,6 +452,12 @@ func decodeRuntimeResponse(body io.Reader, out any) error {
 	if int64(len(raw)) > RuntimeMaxMessageBytes || len(bytes.TrimSpace(raw)) == 0 {
 		return errors.New("runtime response is empty or too large")
 	}
+	switch out.(type) {
+	case *RuntimeRunAssignedPayload, *RuntimeErrorBody, *RuntimeErrorEnvelope, *RuntimeReadyPayload:
+		if err := runtimeUniqueJSON(raw); err != nil {
+			return err
+		}
+	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(out); err != nil {
@@ -452,14 +467,15 @@ func decodeRuntimeResponse(body io.Reader, out any) error {
 	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
 		return errors.New("runtime response contains trailing JSON")
 	}
-	return nil
+	return runtimeValidateDecodedFields(raw, out)
 }
 
 func validateRuntimeHello(value RuntimeHelloPayload) error {
 	if !runtimeUUID(value.NodeID) || !runtimeUUID(value.AgentID) || !runtimeUUID(value.RuntimeSessionID) ||
 		!runtimeText(value.WorkerID, 200) || value.SessionEpoch < 1 || !runtimeText(value.NodeVersion, 100) ||
 		value.Capacity < 0 || value.Capacity > RuntimeMaxNodeCapacity ||
-		value.ContractDigest != RuntimeContractDigest || !hasRuntimeFeatures(value.Features, RuntimeRequiredFeatures()) {
+		value.ContractDigest != RuntimeContractDigest || !hasRuntimeFeatures(value.Features, RuntimeRequiredFeatures()) ||
+		validateRuntimeProtectionFeatures(value.Features) != nil {
 		return errors.New("openlinker: invalid runtime hello")
 	}
 	return nil
@@ -741,6 +757,9 @@ func validateRuntimeCancellationState(value RuntimeRunCancellationState) error {
 }
 
 func validateRuntimeErrorBody(value RuntimeErrorBody) error {
+	if !runtimeJoinFieldsValid(value) {
+		return ErrRuntimeProtocolMismatch
+	}
 	if !validRuntimeErrorCode(value.Code) || !runtimeText(value.Message, 500) ||
 		(value.CurrentRunStatus != "" && !runtimeRunStatus(value.CurrentRunStatus)) ||
 		(value.CurrentDispatchState != "" && !runtimeDispatchState(value.CurrentDispatchState)) {
@@ -871,7 +890,7 @@ func validRuntimeErrorCode(code string) bool {
 		"RUNTIME_CLIENT_UPGRADE_REQUIRED", "RUNTIME_REQUIRED_FEATURE_MISSING", "RUN_CANCEL_REQUESTED",
 		"RUN_CANCEL_UNCONFIRMED", "RUNTIME_RETRY_EXHAUSTED", "RUNTIME_DISPATCH_TIMEOUT",
 		"RUN_DEADLINE_EXCEEDED", "EVENTS_MISSING", "REPLAY_INPUT_UNAVAILABLE",
-		"ENDPOINT_RESULT_UNKNOWN", "RUNTIME_SESSION_CONFLICT", "RUNTIME_SPOOL_CORRUPT":
+		"ENDPOINT_RESULT_UNKNOWN", "RUNTIME_SESSION_CONFLICT", "RUNTIME_SPOOL_CORRUPT", "JOIN_PENDING":
 		return true
 	default:
 		return false

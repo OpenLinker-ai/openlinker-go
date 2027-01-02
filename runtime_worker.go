@@ -241,9 +241,7 @@ func (node *RuntimeWorker) Start(parent context.Context) (retErr error) {
 	if err != nil {
 		return err
 	}
-	node.stateMu.Lock()
-	node.ready = ready
-	node.stateMu.Unlock()
+	node.setRuntimeReady(ready)
 	if err := node.resumeDurableState(startupCtx); err != nil {
 		return err
 	}
@@ -449,6 +447,9 @@ func (node *RuntimeWorker) applyDefaultsAndValidate() error {
 		return err
 	}
 	node.OptionalFeatures = features
+	if err := node.validateInteractionFeatures(features); err != nil {
+		return err
+	}
 	routes, registry, err := normalizeRuntimeExtensionRoutes(node.ExtensionRoutes)
 	if err != nil {
 		return err
@@ -506,6 +507,9 @@ func normalizeRuntimeOptionalFeatures(features []string) ([]string, error) {
 		}
 		seen[feature] = struct{}{}
 		normalized = append(normalized, feature)
+	}
+	if err := validateRuntimeProtectionFeatures(normalized); err != nil {
+		return nil, err
 	}
 	sort.Strings(normalized)
 	return normalized, nil

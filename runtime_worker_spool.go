@@ -8,7 +8,7 @@ import (
 )
 
 func (node *RuntimeWorker) spoolLoop() {
-	ticker := time.NewTicker(time.Second)
+	ticker := time.NewTimer(time.Second)
 	defer ticker.Stop()
 	var retryTimer *time.Timer
 	var retryChannel <-chan time.Time
@@ -49,6 +49,7 @@ func (node *RuntimeWorker) spoolLoop() {
 			continue
 		}
 		retryAttempt = 0
+		ticker.Reset(node.nextSpoolDelay())
 	}
 }
 
@@ -63,6 +64,9 @@ func (node *RuntimeWorker) flushDurableSpool() error {
 			continue
 		}
 		if err := node.flushAttemptSpool(record, permission); err != nil {
+			if errors.Is(err, ErrRuntimeFeatureUnavailable) {
+				continue
+			}
 			code := runtimeErrorCode(err)
 			if code == "STALE_LEASE" || code == "LEASE_EXPIRED" || code == "RUN_ALREADY_TERMINAL" {
 				node.revokeLocalAttempt(record)
@@ -95,7 +99,11 @@ func (node *RuntimeWorker) flushAttemptSpool(record AssignmentJournalRecord, per
 			if err := enforceRuntimeMessageLimit(request); err != nil {
 				return err
 			}
-			ack, err := node.runtimeClient.AppendRuntimeEvent(node.runtimeCtx, request)
+			ctx, err := node.nativeSpoolContext(record.Identity, nil)
+			if err != nil {
+				return err
+			}
+			ack, err := node.runtimeClient.AppendRuntimeEvent(ctx, request)
 			if err != nil {
 				return err
 			}
@@ -108,7 +116,7 @@ func (node *RuntimeWorker) flushAttemptSpool(record AssignmentJournalRecord, per
 		}
 	}
 
-	if !permission.result {
+	if !permission.result || time.Now().Before(permission.joinAt) {
 		return nil
 	}
 	remainingEvents, err := node.store.PendingEvents(record.Identity.AttemptID)
@@ -137,9 +145,16 @@ func (node *RuntimeWorker) flushAttemptSpool(record AssignmentJournalRecord, per
 	}
 	var ack *RuntimeRunResultAckPayload
 	for repairs := 0; ; repairs++ {
-		ack, err = node.runtimeClient.FinalizeRuntimeResult(node.runtimeCtx, request)
+		ctx, scopeErr := node.nativeSpoolContext(record.Identity, &request)
+		if scopeErr != nil {
+			return scopeErr
+		}
+		ack, err = node.runtimeClient.FinalizeRuntimeResult(ctx, request)
 		if err == nil {
 			break
+		}
+		if runtimeErrorCode(err) == "JOIN_PENDING" {
+			return node.deferRuntimeJoin(record, result.ResultID, err)
 		}
 		ranges, missing := runtimeMissingEventRanges(err)
 		if !missing {
@@ -185,7 +200,11 @@ func (node *RuntimeWorker) replayMissingEvents(record AssignmentJournalRecord, r
 			EventType:       event.EventType,
 			Payload:         payload,
 		}
-		ack, err := node.runtimeClient.AppendRuntimeEvent(node.runtimeCtx, request)
+		ctx, err := node.nativeSpoolContext(record.Identity, nil)
+		if err != nil {
+			return err
+		}
+		ack, err := node.runtimeClient.AppendRuntimeEvent(ctx, request)
 		if err != nil {
 			return err
 		}

@@ -289,6 +289,43 @@ The worker must reuse its Worker identity, advance its Session epoch, replay
 durable records with the same IDs, and never run a handler twice after it has
 crossed the durable started boundary.
 
+## Check optional session and batch handling
+
+Run these checks from the SDK module with the same Go toolchain used to build
+the host. They use local HTTP and WebSocket peers and temporary encrypted
+stores. Each run requires independent store directories.
+
+```sh
+go test -count=1 -v -run '^TestRuntime(Protected|Fresh|DelegationBatch|Join|Optional)' .
+GOWORK=off go test -count=1 -v -run '^TestRuntime(Protected|Fresh|DelegationBatch|Join|Optional)' .
+```
+
+For host acceptance, repeat the following checks on a compatible test Core
+over both WebSocket and HTTP pull. Use synthetic messages and separate host
+identities. Record the module versions, transport, attempt identities, request
+counts and outcomes. Omit credentials, prompts, history and file contents.
+
+1. Connect with ordinary features only. An ordinary assignment must still
+   work. A protected assignment requires every feature for the selected
+   [host role](README.md#isolated-sessions-and-approved-batches).
+2. Use a new isolated session and a second authorized turn. Confirm the
+   private session fingerprint with Core. Check the actual provider request
+   for the expected history and absence of information from other roots.
+3. Send a text body and a file larger than one MiB. Compare the ordered bytes
+   at the host and the provider. Drop a range response and verify that the
+   host stops. Drop an acknowledgement and verify that the original range
+   receipt can be retried without fetching the bytes again.
+4. Approve a two-slot plan and disconnect after Core accepts it. Reconnect
+   with the same worker. Verify that the original key and body resolve to one
+   batch and a failed slot is still visible. While a wait is outstanding,
+   issue a separate read and cancel the parent. Verify the response contains
+   no result from the canceled attempt.
+5. Submit an early parent result. Keep the original spool until a terminal
+   acknowledgement or explicit revocation. Check ongoing lease renewal while
+   attached and compare result IDs and event sequences after reconnection.
+   A failed stop with code `STOP_UNCONFIRMED` must retain the unresolved work
+   in Core until the control plane establishes what happened.
+
 ## Kubernetes checklist
 
 - Put public addresses, Node ID, transport, capacity, and file paths in a

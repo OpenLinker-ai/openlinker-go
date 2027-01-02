@@ -62,6 +62,21 @@ type MarketListResponse struct {
 	Size  int32            `json:"size"`
 }
 
+type SharedAgent struct {
+	ID               string `json:"id"`
+	Slug             string `json:"slug"`
+	Name             string `json:"name"`
+	Description      string `json:"description"`
+	Role             string `json:"role"`
+	ConnectionMode   string `json:"connection_mode"`
+	GrantID          string `json:"grant_id"`
+	GrantVersion     int64  `json:"grant_version"`
+	CanRun           bool   `json:"can_run"`
+	ConnectionStatus string `json:"connection_status,omitempty"`
+}
+
+type ListSharedAgentsResponse = ListItemsResponse[SharedAgent]
+
 type SkillMini struct {
 	ID          string `json:"id"`
 	Category    string `json:"category"`

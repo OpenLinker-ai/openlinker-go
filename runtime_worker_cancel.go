@@ -153,6 +153,10 @@ func (node *RuntimeWorker) handleCancelCommand(command RuntimeRunCancelPayload) 
 			return
 		}
 	}
+	if active != nil && active.stopUnconfirmed.Load() || active == nil && node.unconfirmedDurableStop(record) {
+		_ = node.ackCancelUntil(command, RuntimeCancelFailed, runtimeStopUnconfirmedCode)
+		return
+	}
 	if err := node.ackCancelUntil(command, RuntimeCancelStopped, ""); err != nil {
 		node.logf("runtime cancel stopped ACK will retry: %v", scrubRuntimeError(err))
 		return

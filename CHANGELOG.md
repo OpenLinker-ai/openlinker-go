@@ -1,5 +1,39 @@
 # Changelog
 
+## Isolated sessions and approved delegation batches — Unreleased
+
+- Breaking change for opt-in isolated sessions and read-only batch children.
+  Both now require `RuntimeNativeIsolationFeature` and one matching
+  `RuntimeNativeBindingPrefix` token from a verified host. Use
+  `RuntimeNativeIsolationBinding` to check this pair. The Worker rejects old
+  protected configurations and refuses to resume protected content under a
+  different or missing binding. Finish outstanding protected work before a
+  downgrade. Older Workers cannot read the new encrypted assignment field.
+- Preserve pending content when its assignment record is missing. An absent
+  record cannot establish that a started attempt stopped. Core terminal
+  acknowledgements and explicit stop checks remain available.
+- Add opt-in, attempt-bound session start, read-only segmented input and
+  ordered batch operations on `RuntimeContext`. Existing workers keep their
+  default features and single-call behavior.
+- Preserve the original queued result, lease and cancellation channel on a
+  negotiated `JOIN_PENDING` response over WebSocket or HTTP. A host can return
+  `ErrRuntimeStopUnconfirmed` when remote completion cannot be established.
+- Reject incomplete feature combinations, malformed protected declarations
+  and ambiguous duplicate fields in assignment, ready and error payloads.
+  Hosts that previously advertised only part of the new feature set must
+  declare the complete role or remove those optional features.
+
+## Shared Agent discovery — Unreleased
+
+- Add `Client.ListSharedAgents(ctx)` and the `SharedAgent` and
+  `ListSharedAgentsResponse` types for reading the current User Token's
+  active grants, run eligibility and optional connection status.
+- Add `RuntimeContext.InteractionPolicy` and `RequestInteraction` for
+  negotiated questions and approvals on a confirmed assignment. This requires
+  a compatible Core with interaction support. Existing workers without the
+  feature keep their previous behavior. A decision is bound to one attempt
+  and its original arguments.
+
 ## Runtime WebSocket recovery after long-poll fallback — Unreleased
 
 - The Runtime WebSocket dial now offers only `http/1.1` in TLS ALPN and no

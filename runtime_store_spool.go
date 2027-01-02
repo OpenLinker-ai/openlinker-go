@@ -487,7 +487,7 @@ func (store *FileRuntimeStore) ClearTerminalEvents(attemptID string) error {
 }
 
 func (store *FileRuntimeStore) loadSpool() error {
-	for _, directory := range []string{assignmentSpoolDirectory, eventSpoolDirectory, resultSpoolDirectory} {
+	for _, directory := range []string{assignmentSpoolDirectory, eventSpoolDirectory, resultSpoolDirectory, interactionSpoolDirectory} {
 		path := filepath.Join(store.dataDir, directory)
 		created, err := ensurePrivateSpoolDirectory(path)
 		if err != nil {
@@ -722,6 +722,8 @@ func (store *FileRuntimeStore) spoolRecordPath(kind, attemptID, messageID string
 		directory = assignmentSpoolDirectory
 	} else if kind == resultSpoolKind {
 		directory = resultSpoolDirectory
+	} else if kind == interactionSpoolKind {
+		directory = interactionSpoolDirectory
 	}
 	return filepath.Join(store.dataDir, directory, hex.EncodeToString(hash[:])+spoolRecordExtension)
 }

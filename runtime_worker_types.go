@@ -187,9 +187,12 @@ type RuntimeContext struct {
 	Metadata          RuntimeJSONMap
 	Extensions        *RuntimeExtensions
 
-	emit             func(eventType string, payload any) error
-	callAgent        func(context.Context, string, any, RuntimeCallOptions) (any, error)
-	readDelegatedRun func(context.Context, string) (*RuntimeDelegatedRun, error)
+	emit               func(eventType string, payload any) error
+	callAgent          func(context.Context, string, any, RuntimeCallOptions) (any, error)
+	readDelegatedRun   func(context.Context, string) (*RuntimeDelegatedRun, error)
+	interactionPolicy  RuntimeInteractionPolicy
+	requestInteraction func(context.Context, RuntimeInteractionRequest) (RuntimeInteractionResult, error)
+	protected          *runtimeProtectedCall
 }
 
 // RuntimeAuthorityContext is Core-owned execution identity that must never be

@@ -967,7 +967,7 @@ func TestDelegatedAgentCallRequiresExplicitIntentKey(t *testing.T) {
 
 func TestRuntimeTypedACKMismatchNeverClearsSpool(t *testing.T) {
 	store := openRuntimeStoreForTest(t, t.TempDir())
-	identity := persistStartedAssignmentForTest(t, store, "typed-ack")
+	identity := startedWorkerPayloadForTest(t, store, "typed-ack")
 	event, err := store.AppendEvent(identity, "run.message.delta", json.RawMessage(`{"text":"ack me"}`))
 	if err != nil {
 		t.Fatal(err)
@@ -1023,7 +1023,7 @@ func TestRuntimeTypedACKMismatchNeverClearsSpool(t *testing.T) {
 func TestRuntimeResultEventsMissingReplaysRetainedRangeBeforeRetry(t *testing.T) {
 	store := openRuntimeStoreForTest(t, t.TempDir())
 	defer store.Close()
-	identity := persistStartedAssignmentForTest(t, store, "missing-events")
+	identity := startedWorkerPayloadForTest(t, store, "missing-events")
 	event, err := store.AppendEvent(identity, "run.message.delta", json.RawMessage(`{"text":"retained"}`))
 	if err != nil {
 		t.Fatal(err)
@@ -1386,6 +1386,23 @@ func runtimeTestAttemptIdentity(identity RuntimeIdentity) AttemptIdentity {
 		LeaseID:             testLeaseID,
 		FencingToken:        1,
 	}
+}
+
+func startedWorkerPayloadForTest(t *testing.T, store *FileRuntimeStore, suffix string) AttemptIdentity {
+	t.Helper()
+	id := testAttemptIdentity(store.Identity(), suffix)
+	if err := store.CreateAssignment(testAssignmentRecord(id)); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.StoreAssignmentPayload(runtimeTestAssignmentPayload(id)); err != nil {
+		t.Fatal(err)
+	}
+	for _, state := range []AssignmentState{AssignmentStateACKSent, AssignmentStateConfirmed, AssignmentStateStarted} {
+		if _, err := store.AdvanceAssignment(id.AssignmentMessageID, state); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return id
 }
 
 func runtimeTestAssignmentPayload(identity AttemptIdentity) DurableAssignmentPayload {

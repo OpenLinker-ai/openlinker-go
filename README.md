@@ -146,6 +146,109 @@ func main() {
 }
 ```
 
+## Agents shared with you
+
+With a Core instance that supports sharing, call `ListSharedAgents` with a User
+Token that has `agents:read`. Core returns only active grants whose ID and
+version match the token's snapshot at issuance. A later grant needs a new token.
+
+```go
+shared, err := client.ListSharedAgents(context.Background())
+if err != nil {
+	log.Fatal(err)
+}
+for _, agent := range shared.Items {
+	fmt.Println(agent.ID, agent.Role, agent.CanRun)
+}
+```
+
+`GET /api/v1/collaboration/shared-agents` returns a non-paginated
+`ListSharedAgentsResponse`. Each `SharedAgent` includes the Agent's ID, slug,
+name, description, connection mode, role (`caller` or `manager`), grant ID and
+version. `ConnectionStatus` is empty when omitted. For a private Runtime Agent,
+`missing_feature` means it is online but lacks `collab_callers.v1`. Core reports
+`CanRun` separately. Running a private Agent through a grant requires both `agents:run`
+and `shared-agents:run`.
+
+## Questions and approvals during a Run
+
+A handler on a compatible Core can inspect `RuntimeContext.InteractionPolicy()`
+after assignment confirmation. Only request a question or approval allowed by
+that policy. Use `RequestInteraction(ctx, request)` with a context deadline.
+The Worker negotiates the feature and checks the active attempt, lease, and
+argument binding before returning a decision. Missing support, cancellation,
+timeouts, or a lost attempt do not authorize a tool call. A question's answer
+does not grant approval. Never infer permission from fields in the Run input.
+
+## Isolated sessions and approved batches
+
+These capabilities are off by default. A managed host selects them in
+`RuntimeWorkerConfig.OptionalFeatures`. Core must return the matching features
+and supply a trusted declaration for the current Run, attempt and fence. The
+Worker rejects an unsupported protected assignment before confirmation and
+cancels its handler if a required feature disappears. Ordinary assignments and
+the existing single delegated call keep their original behavior.
+
+| Host role | Features to select |
+| --- | --- |
+| Isolated text session | `RuntimeFreshSessionFeature` and the native isolation pair |
+| Isolated text and files | Text session plus `RuntimeReadOnlyInputFeature` |
+| Batch parent | `RuntimeDelegatedRunReadFeature`, `RuntimeDelegationBatchFeature`, `RuntimeDelegationJoinPendingFeature` |
+| Read-only child | Batch features plus `RuntimeDelegationReadOnlyFeature` and the native isolation pair |
+| Both parent and child | Read-only child features plus `RuntimeDelegationParentFeature` |
+
+Only advertise isolated sessions or read-only children after the host has verified
+that its isolated execution preserves the Agent's native instructions. If it
+cannot establish this, leave those roles disabled. Include exactly one
+`RuntimeNativeIsolationFeature` and one `RuntimeNativeBindingPrefix + digest`
+for the entire Worker. Use a nonzero SHA-256 digest in lowercase hexadecimal
+from that verified configuration. Keep instructions, credentials and run data
+out of the feature list. The SDK checks the declaration and its match with Core.
+The host owns the native verification.
+
+`RuntimeNativeIsolationBinding(features)` returns the complete binding token
+and `true` for an unambiguous pair. Missing, malformed, repeated or conflicting
+declarations return an empty string and `false`. This helper checks only the
+pair. Core still authorizes each assignment.
+
+When upgrading, finish active protected attempts before switching Workers.
+The encrypted assignment record pins the negotiated token for the attempt.
+A missing or changed binding prevents resuming protected execution and sending
+its stored content. Retain the store for terminal acknowledgements and stop
+checks. A Worker with protected records requires a version that reads the
+optional `native_binding` field.
+
+Use `RuntimeContext.FreshSession()` for the authorized turn, audience, history and
+ordered inputs. Keep root and isolation references out of prompts. Create a
+private session and call `ConfirmSessionStart(ctx, sessionSHA256, channel)`
+before inference. A text turn carries only `Input.message`. For materials,
+call `ReceiveReadOnlyInputs(ctx, receive)`. Its callback receives the attempt
+context, descriptor, byte offset and chunk. Save the chunk and its receipt
+durably before returning nil. The Worker verifies segment and file digests,
+acknowledges each durable range and checks final access. Consume the body at
+index zero and the files in order only after the entire call succeeds. Stop
+on any error. A lost read response cannot be replayed automatically.
+
+Route `IsDelegatedBatchChild()` assignments to an isolated read-only handler.
+Expose batch operations only when `CanDelegateBatch()` is true. Submit the
+approved ordered plan with `DelegateBatch` and keep the same request key and
+body when resuming. `GetDelegatedBatch` and `WaitDelegatedBatch` return the full
+snapshot and events after a cursor. Pass zero initially and use `NextSeq` on
+the next read. Waiting is bounded by 30 seconds and the live attempt.
+A positive wait can advance an approved slot. After Core admits the slot or
+reports a new reservation, the same live parent reuses the original request
+and fetches the authorized snapshot again from the caller's cursor. The
+Worker keeps the ordered input in memory only while that attempt may still
+need it. A read or a zero-duration wait never dispatches work. The
+Worker retains an early result on `JOIN_PENDING`, keeps its lease and rechecks
+the original result until Core resolves it. Never start a replacement Worker
+over the same store.
+
+If an execution request was sent and the host cannot verify that the remote
+execution ended, return `ErrRuntimeStopUnconfirmed` from the handler. The
+Worker reports `STOP_UNCONFIRMED` and withholds a stopped acknowledgement.
+Core owns authorization, accounting and the final outcome.
+
 ## Running Agents
 
 Start a run and read the result:
@@ -345,6 +448,7 @@ gRPC is an A2A transport binding. It does not replace OpenLinker Runtime.
 Application-side calls:
 
 - `ListAgents`
+- `ListSharedAgents`
 - `GetAgent`
 - `GetAgentCard`
 - `RunAgent`

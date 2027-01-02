@@ -18,6 +18,8 @@ import (
 type spoolPermission struct {
 	events bool
 	result bool
+	joinAt time.Time
+	joinBy time.Time
 }
 
 func (node *RuntimeWorker) runtimeHello() RuntimeHelloPayload {
@@ -108,9 +110,7 @@ func (node *RuntimeWorker) heartbeatOnce(ctx context.Context) error {
 	if ready == nil {
 		return fmt.Errorf("%w: heartbeat ready response", ErrRuntimeProtocolMismatch)
 	}
-	node.stateMu.Lock()
-	node.ready = ready
-	node.stateMu.Unlock()
+	node.updateRuntimeReady(ready, true)
 	return nil
 }
 
@@ -197,6 +197,22 @@ func (node *RuntimeWorker) handleClaimedAssignment(assigned *RuntimeRunAssignedP
 	if err != nil {
 		return err
 	}
+	node.stateMu.RLock()
+	ready := node.ready
+	node.stateMu.RUnlock()
+	protection, scopeErr := runtimeProtectedAssignment(*assigned, node.OptionalFeatures, ready)
+	if protection == nil && scopeErr == nil {
+		declaration := RuntimeJSONMap{}
+		if raw, present := assigned.Metadata[runtimeInteractionMetadataKey]; present {
+			declaration[runtimeInteractionMetadataKey] = raw
+		}
+		if raw, present := assigned.Metadata[runtimeAuthorityMetadataKey]; present {
+			declaration[runtimeAuthorityMetadataKey] = raw
+		}
+		if _, err := readInteractionPolicy(declaration, assigned.AttemptIdentity, node.OptionalFeatures); err != nil {
+			return err
+		}
+	}
 	input, err := json.Marshal(assigned.Input)
 	if err != nil {
 		return errors.New("assignment input is not JSON encodable")
@@ -220,6 +236,12 @@ func (node *RuntimeWorker) handleClaimedAssignment(assigned *RuntimeRunAssignedP
 		return err
 	}
 	admitted, draining := node.assignmentAdmitted(localIdentity.AttemptID)
+	if scopeErr != nil {
+		if record.State == AssignmentStateReceived || record.State == AssignmentStateRejectSent {
+			return node.rejectAssignmentWithReason(record, RuntimeRejectRequiredFeatureMissing)
+		}
+		return scopeErr
+	}
 	if record.State == AssignmentStateReceived && (draining || !admitted) {
 		return node.rejectAssignment(record)
 	}
@@ -233,6 +255,9 @@ func (node *RuntimeWorker) handleClaimedAssignment(assigned *RuntimeRunAssignedP
 		AttemptDeadlineAt:    assigned.AttemptDeadlineAt,
 		RunDeadlineAt:        assigned.RunDeadlineAt,
 	}
+	if protection != nil {
+		payload.NativeBinding = protection.nativeBinding
+	}
 	if err := node.store.StoreAssignmentPayload(payload); err != nil {
 		return err
 	}
@@ -244,7 +269,7 @@ func (node *RuntimeWorker) handleClaimedAssignment(assigned *RuntimeRunAssignedP
 		record, _ = node.store.Assignment(localIdentity.AssignmentMessageID)
 	}
 	if record.State == AssignmentStateACKSent {
-		confirmed, err := node.ackAssignmentWithRetry(record.Identity)
+		confirmed, err := node.ackAssignmentWithRetry(record.Identity, protection)
 		if err != nil {
 			if runtimeErrorCode(err) == "STALE_LEASE" || runtimeErrorCode(err) == "LEASE_EXPIRED" {
 				_, _ = node.store.AdvanceAssignment(record.Identity.AssignmentMessageID, AssignmentStateRevoked)
@@ -269,7 +294,7 @@ func (node *RuntimeWorker) handleClaimedAssignment(assigned *RuntimeRunAssignedP
 		// A transport replacement can replay the exact durable offer. Re-ACK it
 		// so the new socket/pull request is not left outstanding, but never call
 		// the handler again for an Attempt that crossed the started boundary.
-		confirmed, err := node.ackAssignmentWithRetry(record.Identity)
+		confirmed, err := node.ackAssignmentWithRetry(record.Identity, protection)
 		if err != nil {
 			return err
 		}
@@ -285,15 +310,19 @@ func (node *RuntimeWorker) handleClaimedAssignment(assigned *RuntimeRunAssignedP
 	return nil
 }
 
-func (node *RuntimeWorker) ackAssignmentWithRetry(identity AttemptIdentity) (*RuntimeAssignmentConfirmedPayload, error) {
+func (node *RuntimeWorker) ackAssignmentWithRetry(identity AttemptIdentity, protection *runtimeProtection) (*RuntimeAssignmentConfirmedPayload, error) {
 	for attempt := 0; ; attempt++ {
-		confirmed, err := node.runtimeClient.AckRuntimeAssignment(node.runtimeCtx, RuntimeAssignmentAckPayload{
+		ctx, err := node.nativeSendContext(identity.AttemptID, protection, RuntimeActionContinueExecution)
+		if err != nil {
+			return nil, err
+		}
+		confirmed, err := node.runtimeClient.AckRuntimeAssignment(ctx, RuntimeAssignmentAckPayload{
 			AttemptIdentity: sdkAttemptIdentity(identity),
 		})
 		if err == nil {
 			return confirmed, nil
 		}
-		if runtimeErrorIsPermanent(err) || runtimeErrorCode(err) == "STALE_LEASE" || runtimeErrorCode(err) == "LEASE_EXPIRED" {
+		if errors.Is(err, ErrRuntimeFeatureUnavailable) || runtimeErrorIsPermanent(err) || runtimeErrorCode(err) == "STALE_LEASE" || runtimeErrorCode(err) == "LEASE_EXPIRED" {
 			return nil, err
 		}
 		if node.waitRetry(node.runtimeCtx, attempt) != nil {
@@ -303,16 +332,20 @@ func (node *RuntimeWorker) ackAssignmentWithRetry(identity AttemptIdentity) (*Ru
 }
 
 func (node *RuntimeWorker) rejectAssignment(record AssignmentJournalRecord) error {
+	reason := RuntimeRejectNodeAtCapacity
+	if node.isDraining() {
+		reason = RuntimeRejectNodeDraining
+	}
+	return node.rejectAssignmentWithReason(record, reason)
+}
+
+func (node *RuntimeWorker) rejectAssignmentWithReason(record AssignmentJournalRecord, reason RuntimeAssignmentRejectReason) error {
 	if record.State == AssignmentStateReceived {
 		if _, err := node.store.AdvanceAssignment(record.Identity.AssignmentMessageID, AssignmentStateRejectSent); err != nil {
 			return err
 		}
 	}
 	capacity, inflight := node.capacitySnapshot()
-	reason := RuntimeRejectNodeAtCapacity
-	if node.isDraining() {
-		reason = RuntimeRejectNodeDraining
-	}
 	for attempt := 0; ; attempt++ {
 		_, err := node.runtimeClient.RejectRuntimeAssignment(node.runtimeCtx, RuntimeAssignmentRejectPayload{
 			AttemptIdentity: sdkAttemptIdentity(record.Identity),
@@ -475,6 +508,9 @@ func (node *RuntimeWorker) resumeDurableStateWithin(parent context.Context, clie
 			}
 			node.allowSpool(record.Identity.AttemptID, permission)
 		case RuntimeResumeResultAcked, RuntimeResumeRevoked:
+			node.stateMu.Lock()
+			delete(node.spoolAllowed, record.Identity.AttemptID)
+			node.stateMu.Unlock()
 			if reconnect {
 				if err := node.stopActiveAttemptForResume(parent, record.Identity.AttemptID); err != nil {
 					return err
@@ -626,6 +662,8 @@ func eventRanges(events []EventSpoolRecord) []RuntimeEventRange {
 
 func (node *RuntimeWorker) allowSpool(attemptID string, permission spoolPermission) {
 	node.stateMu.Lock()
+	previous := node.spoolAllowed[attemptID]
+	permission.joinAt, permission.joinBy = previous.joinAt, previous.joinBy
 	node.spoolAllowed[attemptID] = permission
 	node.stateMu.Unlock()
 }

@@ -19,13 +19,16 @@ const runtimeAuthorityMetadataKey = "_openlinker_runtime_authority"
 var errRuntimeAuthorityInvalid = errors.New("runtime authority metadata is invalid")
 
 type runtimeAuthorityWire struct {
-	PrincipalScopeID                   string   `json:"principal_scope_id"`
-	Source                             string   `json:"source"`
-	ExecutionProfile                   string   `json:"execution_profile,omitempty"`
-	BrowserInteractionPolicy           string   `json:"browser_interaction_policy,omitempty"`
-	BrowserInteractionPolicyGeneration int64    `json:"browser_interaction_policy_generation,omitempty"`
-	BrowserMutationOrigins             []string `json:"browser_mutation_origins,omitempty"`
-	BrowserMutationOriginsSHA256       string   `json:"browser_mutation_origins_sha256,omitempty"`
+	FreshSession                       json.RawMessage `json:"fresh_session,omitempty"`
+	DelegationBatch                    json.RawMessage `json:"delegation_batch,omitempty"`
+	InteractionPolicyVersion           *int64          `json:"interaction_policy_version,omitempty"`
+	PrincipalScopeID                   string          `json:"principal_scope_id"`
+	Source                             string          `json:"source"`
+	ExecutionProfile                   string          `json:"execution_profile,omitempty"`
+	BrowserInteractionPolicy           string          `json:"browser_interaction_policy,omitempty"`
+	BrowserInteractionPolicyGeneration int64           `json:"browser_interaction_policy_generation,omitempty"`
+	BrowserMutationOrigins             []string        `json:"browser_mutation_origins,omitempty"`
+	BrowserMutationOriginsSHA256       string          `json:"browser_mutation_origins_sha256,omitempty"`
 }
 
 func runtimeAuthorityFromMetadata(

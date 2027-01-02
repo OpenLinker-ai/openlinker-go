@@ -28,6 +28,11 @@ func (node *RuntimeWorker) startRuntimeTransport(parent context.Context, reconne
 	return node.startRuntimeTransportLocked(parent, reconnect)
 }
 
+func (node *RuntimeWorker) resumeRuntimeAttachment(ctx context.Context, client RuntimeClient, ready *RuntimeReadyPayload) error {
+	node.setRuntimeReady(ready)
+	return node.resumeDurableStateWithClient(ctx, client, true)
+}
+
 func (node *RuntimeWorker) startRuntimeTransportLocked(parent context.Context, reconnect bool) (*RuntimeReadyPayload, error) {
 	transition := runtimeFallbackPolicySelected
 	if reconnect {
@@ -276,16 +281,13 @@ func (node *RuntimeWorker) switchToPull(ctx context.Context, observedRevision ui
 	defer node.transportTransitionMu.Unlock()
 	epoch, _, previous := node.transport.beginTransition(RuntimeTransportSwitchingPull)
 	node.closeTransport(previous, "transport_switch_to_pull")
-	ready, err := node.attachPullWithRetry(ctx, true, node.runtimeFallbackReason(runtimeFallbackWebSocketToLongPoll))
+	_, err = node.attachPullWithRetry(ctx, true, node.runtimeFallbackReason(runtimeFallbackWebSocketToLongPoll))
 	if err != nil {
 		return err
 	}
 	if err = node.publishRuntimeTransport(epoch, RuntimeTransportPull, node.transport.callRuntimeClient()); err != nil {
 		return err
 	}
-	node.stateMu.Lock()
-	node.ready = ready
-	node.stateMu.Unlock()
 	node.signalSpool()
 	node.logf("runtime transport active: pull")
 	return nil
@@ -299,14 +301,11 @@ func (node *RuntimeWorker) reconnectWebSocketOrSwitchToPull(ctx context.Context,
 	defer node.transportTransitionMu.Unlock()
 	epoch, _, previous := node.transport.beginTransition(RuntimeTransportConnectingWS)
 	node.closeTransport(previous, "websocket_reconnect")
-	connection, ready, err := node.dialAndResumeWebSocket(ctx, node.runtimeFallbackReason(runtimeFallbackSameTransportReconnect), true)
+	connection, _, err := node.dialAndResumeWebSocket(ctx, node.runtimeFallbackReason(runtimeFallbackSameTransportReconnect), true)
 	if err == nil {
 		if err = node.publishRuntimeTransport(epoch, RuntimeTransportWebSocket, connection); err != nil {
 			return err
 		}
-		node.stateMu.Lock()
-		node.ready = ready
-		node.stateMu.Unlock()
 		node.signalSpool()
 		node.logf("runtime transport active: ws")
 		return nil
@@ -322,16 +321,13 @@ func (node *RuntimeWorker) reconnectWebSocketOrSwitchToPull(ctx context.Context,
 	}
 	node.logRuntimeRetry("WebSocket reconnect", err)
 	node.transport.setState(RuntimeTransportSwitchingPull)
-	ready, err = node.attachPullWithRetry(ctx, true, node.runtimeFallbackReason(runtimeFallbackWebSocketToLongPoll))
+	_, err = node.attachPullWithRetry(ctx, true, node.runtimeFallbackReason(runtimeFallbackWebSocketToLongPoll))
 	if err != nil {
 		return err
 	}
 	if err = node.publishRuntimeTransport(epoch, RuntimeTransportPull, node.transport.callRuntimeClient()); err != nil {
 		return err
 	}
-	node.stateMu.Lock()
-	node.ready = ready
-	node.stateMu.Unlock()
 	node.signalSpool()
 	node.logf("runtime transport active: pull")
 	return nil
@@ -345,14 +341,11 @@ func (node *RuntimeWorker) switchToWebSocket(ctx context.Context, observedRevisi
 	defer node.transportTransitionMu.Unlock()
 	epoch, _, previous := node.transport.beginTransition(RuntimeTransportSwitchingWS)
 	node.closeTransport(previous, "transport_switch_to_ws")
-	connection, ready, err := node.dialAndResumeWebSocket(ctx, node.runtimeFallbackReason(runtimeFallbackLongPollToWebSocket), true)
+	connection, _, err := node.dialAndResumeWebSocket(ctx, node.runtimeFallbackReason(runtimeFallbackLongPollToWebSocket), true)
 	if err == nil {
 		if err = node.publishRuntimeTransport(epoch, RuntimeTransportWebSocket, connection); err != nil {
 			return err
 		}
-		node.stateMu.Lock()
-		node.ready = ready
-		node.stateMu.Unlock()
 		node.signalSpool()
 		node.logf("runtime transport active: ws")
 		return nil
@@ -366,16 +359,13 @@ func (node *RuntimeWorker) switchToWebSocket(ctx context.Context, observedRevisi
 	// Pull was deliberately detached before the WS attach attempt. Restore it
 	// before returning so the RuntimeWorker never remains transportless after a failed
 	// recovery probe.
-	ready, restoreErr := node.attachPullWithRetry(ctx, true, node.runtimeFallbackReason(runtimeFallbackFailedWSProbeRestoreLongPoll))
+	_, restoreErr := node.attachPullWithRetry(ctx, true, node.runtimeFallbackReason(runtimeFallbackFailedWSProbeRestoreLongPoll))
 	if restoreErr != nil {
 		return errors.Join(err, restoreErr)
 	}
 	if publishErr := node.publishRuntimeTransport(epoch, RuntimeTransportPull, node.transport.callRuntimeClient()); publishErr != nil {
 		return errors.Join(err, publishErr)
 	}
-	node.stateMu.Lock()
-	node.ready = ready
-	node.stateMu.Unlock()
 	node.signalSpool()
 	return err
 }
@@ -388,12 +378,7 @@ func (node *RuntimeWorker) reconnectWebSocket(ctx context.Context, observedRevis
 	defer node.transportTransitionMu.Unlock()
 	epoch, _, previous := node.transport.beginTransition(RuntimeTransportConnectingWS)
 	node.closeTransport(previous, "websocket_reconnect")
-	returnValue, err := node.activateWebSocketWithRetry(ctx, true, epoch, node.runtimeFallbackReason(runtimeFallbackSameTransportReconnect))
-	if err == nil {
-		node.stateMu.Lock()
-		node.ready = returnValue
-		node.stateMu.Unlock()
-	}
+	_, err = node.activateWebSocketWithRetry(ctx, true, epoch, node.runtimeFallbackReason(runtimeFallbackSameTransportReconnect))
 	return err
 }
 
@@ -431,7 +416,7 @@ func (node *RuntimeWorker) attachPullWithRetry(parent context.Context, reconnect
 		return nil, err
 	}
 	if reconnect {
-		if err = node.resumeDurableStateWithClient(parent, node.transport.callRuntimeClient(), true); err != nil {
+		if err = node.resumeRuntimeAttachment(parent, node.transport.callRuntimeClient(), ready); err != nil {
 			return nil, err
 		}
 	}
@@ -549,9 +534,7 @@ func (node *RuntimeWorker) dialAndResumeWebSocket(ctx context.Context, reason ru
 	if err != nil {
 		return connection, nil, err
 	}
-	node.stateMu.Lock()
-	node.ready = ready
-	node.stateMu.Unlock()
+	node.setRuntimeReady(ready)
 	retryBudget := time.Duration(0)
 	if pullFallback {
 		retryBudget = node.webSocketResumeBudget()
